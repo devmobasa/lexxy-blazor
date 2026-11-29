@@ -1,0 +1,17 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/Lexxy.Blazor.Samples.Auto/Lexxy.Blazor.Samples.Auto.csproj" />
+    <Project Path="samples/Lexxy.Blazor.Samples.Server/Lexxy.Blazor.Samples.Server.csproj" />
+  </Folder>
+  <Folder Name="/samples/Lexxy.Blazor.Samples.WebAssembly/">
+    <Project Path="samples/Lexxy.Blazor.Samples.WebAssembly/Lexxy.Blazor.Samples.WebAssembly.Client/Lexxy.Blazor.Samples.WebAssembly.Client.csproj" />
+    <Project Path="samples/Lexxy.Blazor.Samples.WebAssembly/Lexxy.Blazor.Samples.WebAssembly/Lexxy.Blazor.Samples.WebAssembly.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Lexxy.Blazor.AspNetCore/Lexxy.Blazor.AspNetCore.csproj" />
+    <Project Path="src/Lexxy.Blazor/Lexxy.Blazor.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Lexxy.Blazor.Tests/Lexxy.Blazor.Tests.csproj" />
+  </Folder>
+</Solution>

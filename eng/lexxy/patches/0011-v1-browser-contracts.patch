@@ -1,0 +1,213 @@
+diff --git a/src/elements/toolbar.js b/src/elements/toolbar.js
+index 959c869e..15880978 100644
+--- a/src/elements/toolbar.js
++++ b/src/elements/toolbar.js
+@@ -142,7 +142,15 @@ export class LexicalToolbarElement extends HTMLElement {
+ 
+     this.editor.update(() => {
+       this.editor.dispatchCommand(command, payload)
+-    }, { tag: shouldKeepToolbarFocus ? SKIP_DOM_SELECTION_TAG : undefined })
++    }, {
++      tag: shouldKeepToolbarFocus ? SKIP_DOM_SELECTION_TAG : undefined,
++      // History restoration can focus the editor after the command is dispatched.
++      onUpdate: shouldKeepToolbarFocus && (command === "undo" || command === "redo")
++        ? () => requestAnimationFrame(() => {
++          if (button.isConnected && document.activeElement === this.editor.getRootElement()) button.focus()
++        })
++        : undefined
++    })
+ 
+     if (!shouldKeepToolbarFocus) this.editor.focus()
+   }
+diff --git a/test/browser/helpers/active_storage_mock.js b/test/browser/helpers/active_storage_mock.js
+index 64daa50d..c721716d 100644
+--- a/test/browser/helpers/active_storage_mock.js
++++ b/test/browser/helpers/active_storage_mock.js
+@@ -11,7 +11,7 @@ const FALLBACK_PNG = Buffer.from(
+   "base64"
+ )
+ 
+-export async function mockActiveStorageUploads(page, { delayBlobResponses = false, delayDirectUploadResponse = false, uploadDelayMs = 0, holdFileUploads = false, includePreviewStatusUrl = false, previewStatusInitiallyProcessing = true, previewReadyStatus = 410, failBlobResponses = false } = {}) {
++export async function mockActiveStorageUploads(page, { delayBlobResponses = false, delayDirectUploadResponse = false, uploadDelayMs = 0, holdFileUploads = false, includePreviewStatusUrl = false, previewStatusInitiallyProcessing = true, previewReadyStatus = 200, failBlobResponses = false } = {}) {
+   let blobCounter = 0
+   const calls = { blobCreations: [], fileUploads: [], previewStatusRequests: [], previewUrlRequests: [] }
+   const pendingBlobRoutes = []
+@@ -73,6 +73,7 @@ export async function mockActiveStorageUploads(page, { delayBlobResponses = fals
+           attachable_sgid: `mock-sgid-${blobId}`,
+           previewable: previewable || undefined,
+           url: previewable ? `/rails/active_storage/blobs/${signedId}/previews/full` : undefined,
++          pending_preview: previewable && includePreviewStatusUrl,
+           preview_status_url: previewable && includePreviewStatusUrl
+             ? `/rails/active_storage/blobs/${signedId}/preview_status`
+             : undefined,
+@@ -131,8 +132,8 @@ export async function mockActiveStorageUploads(page, { delayBlobResponses = fals
+   })
+ 
+   // GET /rails/active_storage/blobs/*/preview_status — status endpoint Lexxy
+-  // polls when the host opts into deferred preview rendering. 200 = still
+-  // processing, 410 (or any non-2xx) = ready. Registered after the general
++  // polls when the host opts into deferred preview rendering. 202 means
++  // processing; 200 returns the ready preview URL. Registered after the general
+   // blobs route so it takes precedence (Playwright matches routes in reverse
+   // registration order).
+   await page.route("**/rails/active_storage/blobs/*/preview_status", async (route) => {
+@@ -141,10 +142,13 @@ export async function mockActiveStorageUploads(page, { delayBlobResponses = fals
+     calls.previewStatusRequests.push(route.request().url())
+ 
+     if (previewProcessing) {
+-      await route.fulfill({ status: 200 })
++      await route.fulfill({ status: 202, headers: { "Retry-After": "1" } })
+     } else {
++      const previewUrl = new URL(route.request().url()).pathname.replace(/\/preview_status$/, "/previews/full")
+       await route.fulfill({
+         status: previewReadyStatus,
++        contentType: "application/json",
++        body: previewReadyStatus === 200 ? JSON.stringify({ state: "ready", previewUrl }) : undefined,
+         headers: previewReadyStatus >= 300 && previewReadyStatus < 400
+           ? { Location: "/rails/active_storage/blobs/elsewhere/previews/full" }
+           : {}
+diff --git a/test/browser/tests/attachments/attachment_alternative_text_editing.test.js b/test/browser/tests/attachments/attachment_alternative_text_editing.test.js
+index 2463cd5c..834d7943 100644
+--- a/test/browser/tests/attachments/attachment_alternative_text_editing.test.js
++++ b/test/browser/tests/attachments/attachment_alternative_text_editing.test.js
+@@ -208,7 +208,7 @@ test.describe("Attachment alternative text editing", () => {
+   })
+ 
+   test("a delayed preview uses the description authored while it was loading", async ({ page, editor }) => {
+-    const uploads = await mockActiveStorageUploads(page, { delayBlobResponses: true })
++    const uploads = await mockActiveStorageUploads(page, { delayBlobResponses: true, includePreviewStatusUrl: true })
+     await editor.uploadFile("test/fixtures/files/dummy.pdf")
+     const figure = page.locator("figure.attachment")
+     await expect(figure).toHaveClass(/attachment--file/)
+@@ -218,6 +218,7 @@ test.describe("Attachment alternative text editing", () => {
+     const dialog = page.getByRole("dialog", { name: "Alternative text" })
+     await dialog.getByRole("textbox", { name: "Description" }).fill("A chart of monthly rainfall")
+     await dialog.getByRole("button", { name: "Save", exact: true }).click()
++    uploads.markPreviewReady()
+     await uploads.releaseBlobResponses()
+     await expect(figure.locator("img")).toHaveAttribute("alt", "A chart of monthly rainfall")
+     expect(await editor.value()).toContain('alt="A chart of monthly rainfall"')
+diff --git a/test/browser/tests/attachments/attachment_drag_and_drop.test.js b/test/browser/tests/attachments/attachment_drag_and_drop.test.js
+index d2eadc44..0027d5b5 100644
+--- a/test/browser/tests/attachments/attachment_drag_and_drop.test.js
++++ b/test/browser/tests/attachments/attachment_drag_and_drop.test.js
+@@ -68,9 +68,8 @@ test.describe("Attachment Drag and Drop", () => {
+ 
+     test("drag a file attachment above a text paragraph", async ({ page, editor }) => {
+       await editor.send("Hello world", "Enter")
+-      // Re-mock with delayBlobResponses so the PDF stays in the file-icon
+-      // (pending preview) state; the drag target is `figure.attachment--file`.
+-      await mockActiveStorageUploads(page, { delayBlobResponses: true })
++      // Keep the PDF in the explicit pending-preview state while it is dragged.
++      await mockActiveStorageUploads(page, { includePreviewStatusUrl: true })
+       await editor.uploadFile("test/fixtures/files/dummy.pdf", { via: "file" })
+       await waitForUploadsComplete(page, editor)
+ 
+diff --git a/test/browser/tests/attachments/attachments.test.js b/test/browser/tests/attachments/attachments.test.js
+index e3a10704..e2c17c34 100644
+--- a/test/browser/tests/attachments/attachments.test.js
++++ b/test/browser/tests/attachments/attachments.test.js
+@@ -85,9 +85,8 @@ test.describe("Attachments", () => {
+   })
+ 
+   test("upload previewable PDF shows file icon initially while preview loads", async ({ page, editor }) => {
+-    // delayBlobResponses holds the preview URL so the file-icon state is
+-    // observable before the preload completes and swaps in the preview.
+-    await mockActiveStorageUploads(page, { delayBlobResponses: true })
++    // An explicit pending preview keeps the file icon until status becomes ready.
++    await mockActiveStorageUploads(page, { includePreviewStatusUrl: true })
+     await editor.uploadFile("test/fixtures/files/dummy.pdf", { via: "file" })
+ 
+     const figure = page.locator("figure.attachment[data-content-type='application/pdf']")
+diff --git a/test/browser/tests/attachments/preview_status_url.test.js b/test/browser/tests/attachments/preview_status_url.test.js
+index 982fe91f..8a4f5bee 100644
+--- a/test/browser/tests/attachments/preview_status_url.test.js
++++ b/test/browser/tests/attachments/preview_status_url.test.js
+@@ -10,9 +10,8 @@ test.describe("Deferred preview rendering", () => {
+   })
+ 
+   test.describe("without preview_status_url", () => {
+-    test("shows file icon initially, preloads preview, swaps when it loads", async ({ page, editor }) => {
+-      // delayBlobResponses holds the preview URL request so the preload
+-      // can't complete before we assert the file-icon state.
++    test("shows an immediately available preview without status polling", async ({ page, editor }) => {
++      // Hold the image response so the preview DOM can be inspected before load.
+       const calls = await mockActiveStorageUploads(page, { delayBlobResponses: true })
+ 
+       await editor.uploadFile("test/fixtures/files/dummy.pdf", { via: "file" })
+@@ -20,25 +19,20 @@ test.describe("Deferred preview rendering", () => {
+       const figure = page.locator("figure.attachment[data-content-type='application/pdf']")
+       await expect(figure).toBeVisible({ timeout: 10_000 })
+ 
+-      // Initial state: file icon, no preview image yet.
+-      await expect(figure).toHaveClass(/attachment--file/)
+-      await expect(figure.locator(".attachment__icon")).toBeVisible()
+-      await expect(figure.locator(".attachment__container img")).toHaveCount(0)
+-
+-      // No status URL polling happens — this path doesn't use it.
+-      expect(calls.previewStatusRequests).toHaveLength(0)
+-
+-      // Release the preview URL response. The preload Image() finishes
+-      // loading and Lexxy swaps the figure to show the preview img.
+-      await calls.releaseBlobResponses()
+-
++      await expect(figure).toHaveClass(/attachment--preview/)
+       const img = figure.locator(".attachment__container img")
+-      await expect(img).toBeVisible({ timeout: 10_000 })
+       await expect(img).toHaveAttribute(
+         "src",
+         /\/rails\/active_storage\/blobs\/mock-signed-id-\d+\/previews\/full$/
+       )
+ 
++      // No status URL polling happens — this path doesn't use it.
++      expect(calls.previewStatusRequests).toHaveLength(0)
++
++      // The image finishes loading when the response is released.
++      await calls.releaseBlobResponses()
++      await expect.poll(() => img.evaluate((element) => element.complete && element.naturalWidth > 0)).toBe(true)
++
+       // No cache-busting query string on the rendered preview.
+       expect(await img.getAttribute("src")).not.toMatch(/[?&]_=/)
+     })
+@@ -89,7 +83,7 @@ test.describe("Deferred preview rendering", () => {
+       calls.markPreviewReady()
+ 
+       // Swaps to the preview image. The src is the preview URL exactly as
+-      // returned by the upload response — no cache-busting.
++      // returned by the status response — no cache-busting.
+       const img = figure.locator(".attachment__container img")
+       await expect(img).toBeVisible({ timeout: 30_000 })
+       await expect(img).toHaveAttribute(
+@@ -99,17 +93,13 @@ test.describe("Deferred preview rendering", () => {
+       expect(await img.getAttribute("src")).not.toMatch(/[?&]_=/)
+     })
+ 
+-    test("treats a 3xx redirect as ready instead of following it", async ({ page, editor, browserName }) => {
++    test("rejects a 3xx status redirect without loading the preview", async ({ page, editor, browserName }) => {
+       // Playwright's WebKit driver refuses route.fulfill with a 3xx status,
+       // so we can't synthesize the redirect we want to assert against.
+       // Chromium and Firefox cover this case.
+       test.skip(browserName === "webkit", "WebKit Playwright cannot fulfill with 3xx status")
+ 
+-      // `previewReadyStatus: 302` makes the mock respond with a redirect
+-      // once we mark the preview ready. Without `redirect: "manual"` on the
+-      // status fetch, the browser would silently follow the Location and
+-      // resolve to a 200 — looking like "still processing" — and Lexxy
+-      // would never swap to the preview.
++      // A redirected status response must not be followed to a presentation URL.
+       const calls = await mockActiveStorageUploads(page, {
+         includePreviewStatusUrl: true,
+         previewReadyStatus: 302
+@@ -123,8 +113,10 @@ test.describe("Deferred preview rendering", () => {
+       await expect.poll(() => calls.previewStatusRequests.length, { timeout: 10_000 }).toBeGreaterThan(0)
+       calls.markPreviewReady()
+ 
+-      const img = figure.locator(".attachment__container img")
+-      await expect(img).toBeVisible({ timeout: 30_000 })
++      await expect.poll(() => calls.previewStatusRequests.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2)
++      await expect(figure).toHaveClass(/attachment--file/)
++      await expect(figure.locator(".attachment__container img")).toHaveCount(0)
++      expect(calls.previewUrlRequests).toHaveLength(0)
+     })
+ 
+     test("polls multiple times and hits the preview URL exactly once, without cache-busting", async ({ page, editor }) => {

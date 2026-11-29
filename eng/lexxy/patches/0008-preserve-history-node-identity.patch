@@ -1,0 +1,142 @@
+diff --git a/src/extensions/rewritable_history_extension.js b/src/extensions/rewritable_history_extension.js
+--- a/src/extensions/rewritable_history_extension.js
++++ b/src/extensions/rewritable_history_extension.js
+@@ -1,4 +1,4 @@
+-import { $cloneWithProperties, $getEditor, $getNodeByKey, COMMAND_PRIORITY_EDITOR, HISTORY_MERGE_TAG, SKIP_DOM_SELECTION_TAG, SKIP_SCROLL_INTO_VIEW_TAG, createCommand, defineExtension } from "lexical"
++import { $cloneWithProperties, $getEditor, $getNodeByKey, $isNodeSelection, $isRangeSelection, COMMAND_PRIORITY_EDITOR, HISTORY_MERGE_TAG, SKIP_DOM_SELECTION_TAG, SKIP_SCROLL_INTO_VIEW_TAG, createCommand, defineExtension } from "lexical"
+ import { HistoryExtension } from "@lexical/history"
+ 
+ import LexxyExtension from "./lexxy_extension"
+@@ -98,22 +98,43 @@
+   }
+ 
+   #replaceNodeInEditorState(editorState, node, replaceWith) {
+-    editorState._nodeMap.set(node.__key, $cloneNodeAdoptingKeys(replaceWith, node))
++    const oldKey = node.getKey()
++    const newKey = replaceWith.getKey()
++    const replacement = $cloneWithProperties(replaceWith)
++    replacement.__parent = node.__parent
++    replacement.__prev = node.__prev
++    replacement.__next = node.__next
++    editorState._nodeMap.delete(oldKey)
++    editorState._nodeMap.set(newKey, replacement)
++
++    // Match the live node.replace() identity in every snapshot. Keeping the
++    // upload's old key here makes a later preview rewrite miss undo/redo entries.
++    for (const key of [ node.__parent, node.__prev, node.__next ]) {
++      const related = editorState._nodeMap.get(key)
++      if (!related) continue
++      const patch = {}
++      for (const field of [ "__first", "__last", "__prev", "__next" ]) {
++        if (related[field] === oldKey) patch[field] = newKey
++      }
++      if (Object.keys(patch).length > 0) this.#patchNodeInEditorState(editorState, related, patch)
++    }
++
++    const selection = editorState._selection?.clone()
++    if ($isRangeSelection(selection)) {
++      for (const point of [ selection.anchor, selection.focus ]) {
++        if (point.key === oldKey) point.key = newKey
++      }
++    } else if ($isNodeSelection(selection) && selection.has(oldKey)) {
++      selection.delete(oldKey)
++      selection.add(newKey)
++    }
++    editorState._selection = selection ?? null
+   }
+ }
+ 
+ function $cloneNodeWithPatch(node, patch) {
+   const clone = $cloneWithProperties(node)
+   Object.assign(clone, patch)
+-  return clone
+-}
+-
+-function $cloneNodeAdoptingKeys(node, previousNode) {
+-  const clone = $cloneWithProperties(node)
+-  clone.__key = previousNode.__key
+-  clone.__parent = previousNode.__parent
+-  clone.__prev = previousNode.__prev
+-  clone.__next = previousNode.__next
+   return clone
+ }
+ 
+diff --git a/test/javascript/unit/editor/rewritable_history.test.js b/test/javascript/unit/editor/rewritable_history.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/javascript/unit/editor/rewritable_history.test.js
+@@ -0,0 +1,74 @@
++import { describe, expect, test } from "vitest"
++import { $createNodeSelection, $createParagraphNode, $createTextNode, $getNodeByKey, $getRoot, $getSelection, $setSelection, HISTORY_PUSH_TAG, REDO_COMMAND, UNDO_COMMAND } from "lexical"
++import { ActionTextAttachmentNode } from "../../../../src/nodes/action_text_attachment_node"
++import { ActionTextAttachmentUploadNode } from "../../../../src/nodes/action_text_attachment_upload_node"
++import { createTestEditor, destroyTestEditor, tick } from "../helpers/editor_helper"
++
++// A replacement must have the same identity in current, undo, and redo states.
++// Otherwise a later preview patch can update the live node but miss old entries.
++describe("attachment history identity", () => {
++  test.each(["node", "text"])("rewrites redo entries and preserves retained %s selections", async (selectionKind) => {
++    const element = await createTestEditor({ value: "<p>before</p>" })
++    const editor = element.editor
++    // This test covers editor-state selections; browser probes cover DOM selection.
++    editor.setEditable(false)
++    const update = (callback) => editor.update(callback, { discrete: true, tag: HISTORY_PUSH_TAG })
++    const command = async (value) => { editor.dispatchCommand(value); await tick() }
++    let uploadKey
++    let replacementKey
++    try {
++      update(() => {
++        const upload = new ActionTextAttachmentUploadNode({ fileName: "file.txt", contentType: "text/plain", progress: 0 })
++        uploadKey = upload.getKey()
++        $getRoot().append(upload)
++      })
++      update(() => {
++        $getRoot().append($createParagraphNode().append($createTextNode("after")))
++        if (selectionKind === "node") {
++          const selection = $createNodeSelection()
++          selection.add(uploadKey)
++          $setSelection(selection)
++        } else {
++          $getRoot().getFirstDescendant().select(2, 4)
++        }
++      })
++      const retained = editor.getEditorState()
++      const retainedJson = JSON.stringify(retained.toJSON())
++      await command(UNDO_COMMAND)
++      editor.update(() => {
++        const replacement = new ActionTextAttachmentNode({ sgid: "resolved", fileName: "file.txt", contentType: "text/plain", src: "/file.txt", previewable: false })
++        replacementKey = replacement.getKey()
++        $getNodeByKey(uploadKey).replaceAndRewriteHistory(replacement)
++      }, { discrete: true })
++      await command(REDO_COMMAND)
++      expect(element.value).toContain("after")
++      expect(editor.read(() => $getNodeByKey(replacementKey)?.sgid)).toBe("resolved")
++      expect(editor.read(() => $getNodeByKey(uploadKey))).toBeNull()
++      expect(JSON.stringify(retained.toJSON())).toBe(retainedJson)
++      if (selectionKind === "node") {
++        expect(editor.read(() => $getSelection().has(replacementKey))).toBe(true)
++        expect(retained.read(() => $getSelection().has(uploadKey))).toBe(true)
++      } else {
++        expect(editor.read(() => $getSelection().getTextContent())).toBe("fo")
++      }
++
++      const beforePatch = editor.getEditorState()
++      const beforePatchJson = JSON.stringify(beforePatch.toJSON())
++      await command(UNDO_COMMAND)
++      editor.update(() => {
++        $getNodeByKey(replacementKey).patchAndRewriteHistory({ fileName: "preview-ready.txt" }, { suppressChange: true })
++      }, { discrete: true })
++      await command(REDO_COMMAND)
++      expect(element.value).toContain("preview-ready.txt")
++      expect(element.value).toContain("after")
++      expect(JSON.stringify(beforePatch.toJSON())).toBe(beforePatchJson)
++      await command(UNDO_COMMAND)
++      await command(UNDO_COMMAND)
++      expect(element.value).toBe("<p>before</p>")
++      await command(REDO_COMMAND)
++      expect(element.value).toContain("preview-ready.txt")
++    } finally {
++      await destroyTestEditor(element)
++    }
++  })
++})

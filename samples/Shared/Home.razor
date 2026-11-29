@@ -1,0 +1,128 @@
+@page "/"
+
+<PageTitle>Lexxy.Blazor samples</PageTitle>
+
+<main class="sample-page">
+    <header class="sample-header">
+        <p class="sample-kicker">Interactive Blazor</p>
+        <h1>Lexxy for Blazor</h1>
+        <p>
+            Two independent editors demonstrate the default on-blur binding and an
+            explicitly flushed value in the current host model.
+        </p>
+    </header>
+
+    <section class="sample-grid" aria-label="Editor examples">
+        <article class="sample-card">
+            <h2>Commit on blur</h2>
+            <p>The bound HTML changes when focus leaves this editor.</p>
+
+            <LexxyEditor @bind-Value="_onBlurHtml" Disabled="_firstEditorDisabled" />
+
+            <div class="sample-actions">
+                <label class="sample-toggle">
+                    <input type="checkbox" @bind="_firstEditorDisabled" />
+                    Disabled
+                </label>
+                <span class="sample-status">Default <code>OnBlur</code> mode</span>
+            </div>
+        </article>
+
+        <article class="sample-card">
+            <h2>Explicit commit</h2>
+            <p>The bound HTML changes only after <code>FlushAsync</code>.</p>
+
+            <LexxyEditor @ref="_explicitEditor"
+                         @bind-Value="_explicitHtml"
+                         UpdateMode="LexxyUpdateMode.Explicit"
+                         ReadOnly="_secondEditorReadOnly" />
+
+            <div class="sample-actions">
+                <button class="sample-button" type="button" @onclick="FlushExplicitAsync">Flush HTML</button>
+                <button class="sample-button" type="button" @onclick="ReadExplicitTextAsync">Read text</button>
+                <label class="sample-toggle">
+                    <input type="checkbox" @bind="_secondEditorReadOnly" />
+                    Read only
+                </label>
+                <span class="sample-status" aria-live="polite">@_flushStatus</span>
+            </div>
+        </article>
+
+        <article class="sample-card">
+            <h2>EditForm integration</h2>
+            <p>The form-aware editor tracks field changes and validation state.</p>
+
+            <EditForm Model="_formModel"
+                      OnValidSubmit="HandleValidSubmit"
+                      OnInvalidSubmit="HandleInvalidSubmit">
+                <DataAnnotationsValidator />
+                <InputLexxyEditor @bind-Value="_formModel.Body"
+                                  Placeholder="Enter required content" />
+                <ValidationMessage For="() => _formModel.Body" />
+                <div class="sample-actions">
+                    <button class="sample-button sample-form-submit" type="submit">Validate form</button>
+                    <span class="sample-status sample-form-status" aria-live="polite">@_formStatus</span>
+                </div>
+            </EditForm>
+        </article>
+
+        <article class="sample-card">
+            <h2>Bound HTML</h2>
+            <p>The text below is encoded for inspection; it is not rendered as trusted markup.</p>
+
+            <div class="sample-output-grid">
+                <div>
+                    <p class="sample-output-label">On-blur value</p>
+                    <pre class="sample-output"><code>@_onBlurHtml</code></pre>
+                </div>
+                <div>
+                    <p class="sample-output-label">Explicit value</p>
+                    <pre class="sample-output"><code>@_explicitHtml</code></pre>
+                    <p class="sample-output-label">Readable text</p>
+                    <pre class="sample-output sample-readable-text"><code>@_readableText</code></pre>
+                </div>
+            </div>
+        </article>
+    </section>
+</main>
+
+@code {
+    private LexxyEditor? _explicitEditor;
+    private string _onBlurHtml = "<p>Edit this value, then move focus outside the editor.</p>";
+    private string _explicitHtml = "<p>Edit this value and use <strong>Flush HTML</strong>.</p>";
+    private string _flushStatus = "Waiting for an explicit flush.";
+    private string _readableText = string.Empty;
+    private bool _firstEditorDisabled;
+    private bool _secondEditorReadOnly;
+    private readonly FormModel _formModel = new();
+    private string _formStatus = "Waiting for valid content.";
+
+    private async Task FlushExplicitAsync()
+    {
+        if (_explicitEditor is null)
+        {
+            return;
+        }
+
+        _explicitHtml = await _explicitEditor.FlushAsync();
+        _flushStatus = "The bound value now matches the editor.";
+    }
+
+    private void HandleValidSubmit() => _formStatus = "The editor value is valid.";
+
+    private async Task ReadExplicitTextAsync()
+    {
+        if (_explicitEditor is not null)
+        {
+            _readableText = await _explicitEditor.ReadTextAsync();
+        }
+    }
+
+    private void HandleInvalidSubmit() => _formStatus = "The editor value is required.";
+
+    private sealed class FormModel
+    {
+        [System.ComponentModel.DataAnnotations.Required]
+        public string Body { get; set; } = string.Empty;
+    }
+}

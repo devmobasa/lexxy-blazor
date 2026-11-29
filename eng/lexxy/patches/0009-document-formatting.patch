@@ -1,0 +1,307 @@
+--- a/src/config/dom_purify.js
++++ b/src/config/dom_purify.js
+@@ -1,3 +1,4 @@
++import { formattingStyle } from "../helpers/document_formatting_styles"
+ import createDOMPurify from "dompurify"
+ import { getCSSFromStyleObject, getStyleObjectFromCSS } from "@lexical/selection"
+ import { URI_BEARING_ATTACHMENT_ATTRIBUTES, allowedUriRegexp, attachmentUriFilterHook } from "../helpers/sanitization_helper"
+@@ -109,6 +110,9 @@
+     for (const property in styles) {
+       if (ALLOWED_STYLE_PROPERTIES.includes(property)) {
+         sanitizedStyles[property] = styles[property]
++      } else {
++        const value = formattingStyle(property, styles[property])
++        if (value !== null) sanitizedStyles[property] = value
+       }
+     }
+ 
+--- a/src/editor/contents.js
++++ b/src/editor/contents.js
+@@ -100,11 +100,14 @@
+       node.setStyle("")
+     })
+ 
++    selection.setStyle("")
++    selection.format = 0
++
+     $toggleLink(null)
+ 
+     this.#topLevelElementsInSelection(selection).filter($isQuoteNode).forEach(node => this.#unwrap(node))
+ 
+-    $setBlocksType(selection, () => $createParagraphNode(), $copyBlockFormatWithoutListIndent)
++    $setBlocksType(selection, () => $createParagraphNode(), (_previous, node) => node.setFormat("").setIndent(0).setStyle(""))
+   }
+ 
+   toggleCodeBlock() {
+--- a/src/elements/editor.js
++++ b/src/elements/editor.js
+@@ -1,3 +1,4 @@
++import { DocumentFormattingExtension } from "../extensions/document_formatting_extension"
+ import { $addUpdateTag, $createParagraphNode, $getRoot, $getSelection, $hasUpdateTag, $isElementNode, $isLineBreakNode, $isRangeSelection, $isTextNode, $onUpdate, CAN_REDO_COMMAND, CAN_UNDO_COMMAND, CLEAR_HISTORY_COMMAND, COMMAND_PRIORITY_NORMAL, KEY_ENTER_COMMAND, PASTE_TAG, SKIP_DOM_SELECTION_TAG, TextNode } from "lexical"
+ import { buildEditorFromExtensions } from "@lexical/extension"
+ import { ListItemNode, ListNode, registerList } from "@lexical/list"
+@@ -208,7 +209,8 @@
+       LinkOpenerExtension,
+       PreventLexicalTripleClickExtension,
+       CustomAttachmentDragAndDropExtension,
+-      LineSeparatorsExtension
++      LineSeparatorsExtension,
++      DocumentFormattingExtension
+     ]
+   }
+ 
+--- /dev/null
++++ b/src/extensions/document_formatting_extension.js
+@@ -0,0 +1,183 @@
++import { EarlyEscapeListItemNode } from "../nodes/early_escape_list_item_node"
++import { $getSelection, $isElementNode, $isRangeSelection, $isTextNode, COMMAND_PRIORITY_NORMAL, INDENT_CONTENT_COMMAND, OUTDENT_CONTENT_COMMAND, ParagraphNode, TextNode, createCommand, defineExtension } from "lexical"
++import { HeadingNode, QuoteNode } from "@lexical/rich-text"
++import { $isListItemNode, ListItemNode } from "@lexical/list"
++import { $getSelectionStyleValueForProperty, $patchStyleText, getCSSFromStyleObject, getStyleObjectFromCSS } from "@lexical/selection"
++import { mergeRegister } from "@lexical/utils"
++import { extendConversion, extendTextNodeConversion } from "../helpers/lexical_helper"
++import { $applyHighlightStyle } from "./highlight_extension"
++import { formattingStyle, MAX_PARAGRAPH_INDENT } from "../helpers/document_formatting_styles"
++import LexxyExtension from "./lexxy_extension"
++
++const SET_TEXT_STYLE = createCommand("LEXXY_SET_TEXT_STYLE")
++const SET_LINE_HEIGHT = createCommand("LEXXY_SET_LINE_HEIGHT")
++const CHANGE_INDENT = createCommand("LEXXY_CHANGE_INDENT")
++
++export class DocumentFormattingExtension extends LexxyExtension {
++  get enabled() { return this.editorElement.supportsRichText }
++
++  get lexicalExtension() {
++    const imports = {}
++    for (const tag of [ "span", "b", "strong", "i", "em", "u", "s", "sub", "sup", "mark" ]) {
++      imports[tag] = () => ({
++        conversion: extendTextNodeConversion(tag, $applyHighlightStyle, applyInlineStyles),
++        priority: 2
++      })
++    }
++    const blocks = [ [ "p", ParagraphNode ], [ "blockquote", QuoteNode ], [ "li", ListItemNode ],
++      ...[ "h1", "h2", "h3", "h4", "h5", "h6" ].map(tag => [ tag, HeadingNode ]) ]
++    for (const [ tag, nodeClass ] of blocks) {
++      imports[tag] = () => ({ conversion: extendConversion(nodeClass, tag, applyBlockStyles), priority: 2 })
++    }
++    return defineExtension({
++      name: "lexxy/document-formatting",
++      html: {
++        import: imports,
++        export: new Map([ ParagraphNode, HeadingNode, QuoteNode, ListItemNode, EarlyEscapeListItemNode ].map(nodeClass => [ nodeClass, exportBlock ]))
++      },
++      register(editor) {
++        return mergeRegister(
++          editor.registerCommand(SET_TEXT_STYLE, setTextStyle, COMMAND_PRIORITY_NORMAL),
++          editor.registerCommand(SET_LINE_HEIGHT, setLineHeight, COMMAND_PRIORITY_NORMAL),
++          editor.registerCommand(CHANGE_INDENT, direction => changeIndent(editor, direction), COMMAND_PRIORITY_NORMAL)
++        )
++      }
++    })
++  }
++}
++
++function applyInlineStyles(node, element) {
++  const styles = { ...getStyleObjectFromCSS(node.getStyle()) }
++  for (const property of [ "font-size", "font-family" ]) {
++    const value = formattingStyle(property, element.style.getPropertyValue(property))
++    // Inner markup wins over an inherited outer span during DOM conversion.
++    if (value && !styles[property]) styles[property] = value
++  }
++  node.setStyle(getCSSFromStyleObject(styles))
++}
++
++function applyBlockStyles(output, element) {
++  const node = output.node
++  if (!$isElementNode(node)) return output
++  const height = formattingStyle("line-height", element.style.lineHeight)
++  if (height) node.setStyle(`line-height: ${height};`)
++  const indent = formattingStyle("padding-inline-start", element.style.paddingInlineStart)
++  if (indent && !$isListItemNode(node)) node.setIndent(parseInt(indent) / 3)
++  return {
++    ...output,
++    forChild(child, parent) {
++      const converted = output.forChild ? output.forChild(child, parent) : child
++      if ($isTextNode(converted)) applyInlineStyles(converted, element)
++      return converted
++    }
++  }
++}
++
++function exportBlock(editor, node) {
++  const output = node.exportDOM(editor)
++  const element = output.element
++  if (element?.nodeType !== 1) return output
++  // Table import applies the cell alignment to an unformatted paragraph. Emit it
++  // on the first export too, so reopening does not add another style.
++  const parent = node.getParent()
++  if (parent?.getType() === "tablecell" && !node.getFormatType()) element.style.textAlign = parent.getFormatType() || "start"
++  const height = formattingStyle("line-height", getStyleObjectFromCSS(node.getStyle())["line-height"])
++  if (height) element.style.lineHeight = height
++  if (!$isListItemNode(node)) {
++    element.style.removeProperty("padding-left")
++    element.style.removeProperty("padding-inline-start")
++    element.removeAttribute("data-lexical-indent")
++    if (node.getIndent()) element.style.paddingInlineStart = `${Math.min(node.getIndent(), MAX_PARAGRAPH_INDENT) * 3}em`
++  }
++  return output
++}
++
++function selectedBlocks(selection) {
++  if (!$isRangeSelection(selection)) return []
++  const blocks = new Map()
++  for (let node of selection.getNodes()) {
++    if ($isElementNode(node) && !node.isInline() && node.getChildren().some(child => $isElementNode(child) && !child.isInline())) continue
++    while (node && (!$isElementNode(node) || node.isInline())) node = node.getParent()
++    if (node && ($isListItemNode(node) || [ "paragraph", "heading", "quote" ].includes(node.getType()))) blocks.set(node.getKey(), node)
++  }
++  return Array.from(blocks.values())
++}
++
++function setTextStyle({ property, value }) {
++  const selection = $getSelection()
++  if (!$isRangeSelection(selection) || ![ "font-size", "font-family" ].includes(property)) return false
++  const normalized = value === "" ? null : formattingStyle(property, value)
++  if (value !== "" && normalized === null) return false
++  boundTextPoints(selection, true)
++  $patchStyleText(selection, { [property]: normalized })
++  return true
++}
++
++function setLineHeight(value) {
++  const normalized = value === "" ? null : formattingStyle("line-height", value)
++  if (value !== "" && normalized === null) return false
++  const blocks = selectedBlocks($getSelection())
++  for (const block of blocks) {
++    const styles = { ...getStyleObjectFromCSS(block.getStyle()) }
++    if (normalized) styles["line-height"] = normalized
++    else delete styles["line-height"]
++    block.setStyle(getCSSFromStyleObject(styles))
++  }
++  return blocks.length > 0
++}
++
++function changeIndent(editor, direction) {
++  if (direction !== 1 && direction !== -1) return false
++  const blocks = selectedBlocks($getSelection())
++  if (!blocks.length) return false
++  // Let Lexical preserve list nesting and selection rather than faking lists with padding.
++  if (blocks.some($isListItemNode)) return editor.dispatchCommand(direction === 1 ? INDENT_CONTENT_COMMAND : OUTDENT_CONTENT_COMMAND)
++  for (const block of blocks) block.setIndent(Math.min(MAX_PARAGRAPH_INDENT, Math.max(0, block.getIndent() + direction)))
++  return true
++}
++
++function common(values) {
++  return values.length && values.every(value => value === values[0]) ? values[0] : "mixed"
++}
++
++// A text edit can shorten a node before Lexical reconciles its selection.
++// Read toolbar state from bounded points without changing the editor selection.
++function boundTextPoints(selection, mutate = false) {
++  let bounded = mutate ? selection : null
++  for (const name of [ "anchor", "focus" ]) {
++    const point = selection[name]
++    if (point.type !== "text") continue
++    const node = point.getNode()
++    if (!$isTextNode(node)) continue
++    const offset = Math.max(0, Math.min(point.offset, node.getTextContentSize()))
++    if (offset !== point.offset) {
++      bounded ??= selection.clone()
++      bounded[name].set(point.key, offset, "text")
++    }
++  }
++  return bounded ?? selection
++}
++
++function selectionForRead() {
++  const selection = $getSelection()
++  return $isRangeSelection(selection) ? boundTextPoints(selection) : null
++}
++
++function readState() {
++  const selection = selectionForRead()
++  if (!selection) return { available: false }
++  const blocks = selectedBlocks(selection)
++  return {
++    available: true,
++    alignment: common(blocks.map(node => node.getFormatType() || "left")),
++    fontSize: $getSelectionStyleValueForProperty(selection, "font-size", ""),
++    fontFamily: $getSelectionStyleValueForProperty(selection, "font-family", ""),
++    lineHeight: common(blocks.map(node => getStyleObjectFromCSS(node.getStyle())["line-height"] || "")),
++    subscript: selection.hasFormat("subscript"),
++    superscript: selection.hasFormat("superscript"),
++    canIndent: blocks.some(node => $isListItemNode(node) ? !!node.getPreviousSibling() : node.getIndent() < MAX_PARAGRAPH_INDENT),
++    canOutdent: blocks.some(node => node.getIndent() > 0)
++  }
++}
++
++export const documentFormatting = { SET_TEXT_STYLE, SET_LINE_HEIGHT, CHANGE_INDENT, readState }
+--- /dev/null
++++ b/src/helpers/document_formatting_styles.js
+@@ -0,0 +1,23 @@
++// Finite, portable choices shared by toolbar commands, HTML import, and sanitization.
++// Values are CSS, never arbitrary declarations or URLs supplied by an author.
++export const FONT_SIZES = [ "0.75em", "1em", "1.5em", "2.5em" ]
++export const FONT_FAMILIES = [ "sans-serif", "serif", "monospace" ]
++export const LINE_HEIGHTS = [ "0.25", "0.35", "0.5", "0.75", "1", "1.15", "1.5", "2", "2.5", "3" ]
++export const MAX_PARAGRAPH_INDENT = 8
++
++export function formattingStyle(property, value) {
++  const text = String(value ?? "").trim().toLowerCase()
++  if (property === "font-size") return FONT_SIZES.includes(text) ? text : null
++  if (property === "font-family") return FONT_FAMILIES.includes(text) ? text : null
++  if (property === "text-align") return [ "left", "center", "right", "justify", "start", "end" ].includes(text) ? text : null
++  if (property === "line-height") {
++    const normalized = String(Number(text))
++    return LINE_HEIGHTS.includes(normalized) ? normalized : null
++  }
++  if (property === "padding-inline-start") {
++    const match = /^(\d+)em$/.exec(text)
++    const value = match ? Number(match[1]) : -1
++    return value >= 0 && value <= MAX_PARAGRAPH_INDENT * 3 && value % 3 === 0 ? `${value}em` : null
++  }
++  return null
++}
+--- a/src/helpers/text_node_export_helper.js
++++ b/src/helpers/text_node_export_helper.js
+@@ -39,6 +39,11 @@
+     result = wrapWith(result, "u")
+   }
+ 
++  for (const format of [ "subscript", "superscript" ]) {
++    const tag = format === "subscript" ? "sub" : "sup"
++    if (textNode.hasFormat(format) && !containsTag(element, tag)) result = wrapWith(result, tag)
++  }
++
+   return { element: unwrapSpans(result) }
+ }
+ 
+@@ -56,11 +61,16 @@
+ }
+ 
+ function unwrapSpans(element) {
+-  if (element.tagName === "SPAN") return element.firstChild
++  if (element.tagName === "SPAN" && !hasPortableStyle(element)) return element.firstChild
+ 
+   for (const span of element.querySelectorAll("span")) {
+-    span.replaceWith(...span.childNodes)
++    if (!hasPortableStyle(span)) span.replaceWith(...span.childNodes)
+   }
+ 
+   return element
+ }
++
++function hasPortableStyle(element) {
++  element.removeAttribute("class")
++  return !!(element.style.fontSize || element.style.fontFamily || element.style.color || element.style.backgroundColor)
++}
+--- a/src/index.js
++++ b/src/index.js
+@@ -7,6 +7,7 @@
+ 
+ export * from "./nodes"
+ export * from "./commands"
++export { documentFormatting } from "./extensions/document_formatting_extension"
+ export { highlightCode, highlightElement } from "./helpers/code_highlighting_helper"
+ export { NativeAdapter } from "./editor/adapters/native_adapter"
+ // So a consumer registering the exported attachment nodes in its own Lexical

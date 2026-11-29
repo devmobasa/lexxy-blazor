@@ -1,0 +1,9 @@
+@namespace Lexxy.Blazor.AspNetCore
+
+@((MarkupString)Content.Value)
+
+@code {
+    /// <summary>The server-approved HTML to render.</summary>
+    [Parameter, EditorRequired]
+    public TrustedLexxyHtml Content { get; set; } = default!;
+}

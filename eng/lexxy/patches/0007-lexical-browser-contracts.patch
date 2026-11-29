@@ -1,0 +1,66 @@
+diff --git a/test/browser/helpers/editor_handle.js b/test/browser/helpers/editor_handle.js
+index 67dbf5c6..001cac77 100644
+--- a/test/browser/helpers/editor_handle.js
++++ b/test/browser/helpers/editor_handle.js
+@@ -28,6 +28,7 @@ export class EditorHandle {
+   }
+ 
+   async setValue(html) {
++    await this.waitForConnected()
+     await this.locator.evaluate((el, h) => (el.value = h), html)
+   }
+ 
+diff --git a/test/browser/tests/editor/leak.test.js b/test/browser/tests/editor/leak.test.js
+index 0414a4c8..a6fe7c16 100644
+--- a/test/browser/tests/editor/leak.test.js
++++ b/test/browser/tests/editor/leak.test.js
+@@ -73,4 +73,5 @@ async function reconnect(page, editor) {
+     parent.appendChild(el)
+   })
+   await editor.waitForConnected()
++  await editor.flush()
+ }
+diff --git a/test/browser/tests/formatting/block_formatting.test.js b/test/browser/tests/formatting/block_formatting.test.js
+index 659e50ec..6036fb10 100644
+--- a/test/browser/tests/formatting/block_formatting.test.js
++++ b/test/browser/tests/formatting/block_formatting.test.js
+@@ -597,20 +597,20 @@ test.describe("Blockquote selection matrix", () => {
+ 
+   const cases = [
+     { name: "01. <p>|aaaa|<br><br>bbbb</p>",                     html: PLAIN, anchor: t(PLAIN_AAAA, 0), focus: t(PLAIN_AAAA, 4), expected: "<blockquote><p>aaaa</p></blockquote><p><br>bbbb</p>" },
+-    { name: "02. <p>|aaaa<br>|<br>bbbb</p>",                     html: PLAIN, anchor: t(PLAIN_AAAA, 0), focus: p("p", 2),        expected: "<blockquote><p>aaaa<br></p></blockquote><p>bbbb</p>" },
+-    { name: "03. <p>|aaaa<br><br>|bbbb</p>",                     html: PLAIN, anchor: t(PLAIN_AAAA, 0), focus: t(PLAIN_BBBB, 0), expected: "<blockquote><p>aaaa<br></p></blockquote><p>bbbb</p>" },
++    { name: "02. <p>|aaaa<br>|<br>bbbb</p>",                     html: PLAIN, anchor: t(PLAIN_AAAA, 0), focus: p("p", 2),        expected: '<blockquote><p>aaaa<br><br data-lexical-managed-linebreak="true"></p></blockquote><p>bbbb</p>' },
++    { name: "03. <p>|aaaa<br><br>|bbbb</p>",                     html: PLAIN, anchor: t(PLAIN_AAAA, 0), focus: t(PLAIN_BBBB, 0), expected: '<blockquote><p>aaaa<br><br data-lexical-managed-linebreak="true"></p></blockquote><p>bbbb</p>' },
+     { name: "04. <p>|aaaa<br><br>bbbb|</p>",                     html: PLAIN, anchor: t(PLAIN_AAAA, 0), focus: t(PLAIN_BBBB, 4), expected: "<blockquote><p>aaaa<br><br>bbbb</p></blockquote>" },
+     { name: "05. <p>aaaa|<br>|<br>bbbb</p>",                     html: PLAIN, anchor: t(PLAIN_AAAA, 4), focus: p("p", 2),        expected: "<p>aaaa</p><blockquote><p><br></p></blockquote><p>bbbb</p>" },
+     { name: "06. <p>aaaa|<br><br>|bbbb</p>",                     html: PLAIN, anchor: t(PLAIN_AAAA, 4), focus: t(PLAIN_BBBB, 0), expected: "<p>aaaa</p><blockquote><p><br></p></blockquote><p>bbbb</p>" },
+     { name: "07. <p>aaaa|<br><br>bbbb|</p>",                     html: PLAIN, anchor: t(PLAIN_AAAA, 4), focus: t(PLAIN_BBBB, 4), expected: "<p>aaaa</p><blockquote><p><br>bbbb</p></blockquote>" },
+     { name: "08. <p>aaaa<br>|<br>|bbbb</p>",                     html: PLAIN, anchor: p("p", 2),        focus: t(PLAIN_BBBB, 0), expected: "<p>aaaa</p><blockquote><p><br></p></blockquote><p>bbbb</p>" },
+     { name: "09. <p>aaaa<br>|<br>bbbb|</p>",                     html: PLAIN, anchor: p("p", 2),        focus: t(PLAIN_BBBB, 4), expected: "<p>aaaa</p><blockquote><p><br>bbbb</p></blockquote>" },
+-    { name: "10. <p>aaaa<br><br>|bbbb|</p>",                     html: PLAIN, anchor: t(PLAIN_BBBB, 0), focus: t(PLAIN_BBBB, 4), expected: "<p>aaaa<br></p><blockquote><p>bbbb</p></blockquote>" },
++    { name: "10. <p>aaaa<br><br>|bbbb|</p>",                     html: PLAIN, anchor: t(PLAIN_BBBB, 0), focus: t(PLAIN_BBBB, 4), expected: '<p>aaaa<br><br data-lexical-managed-linebreak="true"></p><blockquote><p>bbbb</p></blockquote>' },
+ 
+     { name: "11. <p>|<a>aaaa</a>|<br><br><a>bbbb</a></p>",       html: LINK,  anchor: p("p", 0),    focus: p("p", 1),    expected: `<blockquote><p>${A}</p></blockquote><p><br>${B}</p>` },
+-    { name: "12. <p>|<a>aaaa</a><br>|<br><a>bbbb</a></p>",       html: LINK,  anchor: p("p", 0),    focus: p("p", 2),    expected: `<blockquote><p>${A}<br></p></blockquote><p>${B}</p>` },
+-    { name: "13. <p>|<a>aaaa</a><br><br>|<a>bbbb</a></p>",       html: LINK,  anchor: p("p", 0),    focus: p("p", 3),    expected: `<blockquote><p>${A}<br></p></blockquote><p>${B}</p>` },
+-    { name: "14. <p>|<a>aaaa</a><br><br><a>|bbbb</a></p>",       html: LINK,  anchor: p("p", 0),    focus: t(A2, 0),     expected: `<blockquote><p>${A}<br></p></blockquote><p>${B}</p>` },
++    { name: "12. <p>|<a>aaaa</a><br>|<br><a>bbbb</a></p>",       html: LINK,  anchor: p("p", 0),    focus: p("p", 2),    expected: `<blockquote><p>${A}<br><br data-lexical-managed-linebreak="true"></p></blockquote><p>${B}</p>` },
++    { name: "13. <p>|<a>aaaa</a><br><br>|<a>bbbb</a></p>",       html: LINK,  anchor: p("p", 0),    focus: p("p", 3),    expected: `<blockquote><p>${A}<br><br data-lexical-managed-linebreak="true"></p></blockquote><p>${B}</p>` },
++    { name: "14. <p>|<a>aaaa</a><br><br><a>|bbbb</a></p>",       html: LINK,  anchor: p("p", 0),    focus: t(A2, 0),     expected: `<blockquote><p>${A}<br><br data-lexical-managed-linebreak="true"></p></blockquote><p>${B}</p>` },
+     { name: "15. <p>|<a>aaaa</a><br><br><a>bbbb|</a></p>",       html: LINK,  anchor: p("p", 0),    focus: t(A2, 4),     expected: `<blockquote><p>${A}<br><br>${B}</p></blockquote>` },
+     { name: "16. <p><a>aaaa|</a><br>|<br><a>bbbb</a></p>",       html: LINK,  anchor: t(A1, 4),     focus: p("p", 2),    expected: `<p>${A}</p><blockquote><p><br></p></blockquote><p>${B}</p>` },
+     { name: "17. <p><a>aaaa|</a><br><br>|<a>bbbb</a></p>",       html: LINK,  anchor: t(A1, 4),     focus: p("p", 3),    expected: `<p>${A}</p><blockquote><p><br></p></blockquote><p>${B}</p>` },
+diff --git a/test/browser/tests/paste/plain_text_paths.test.js b/test/browser/tests/paste/plain_text_paths.test.js
+index 71c8e4ca..c761e231 100644
+--- a/test/browser/tests/paste/plain_text_paths.test.js
++++ b/test/browser/tests/paste/plain_text_paths.test.js
+@@ -46,7 +46,7 @@ test.describe("Paste — Plain text paths and spacing", () => {
+ 
+     await editor.paste(text)
+ 
+-    expect(await editor.plainTextValue()).toBe(text)
++    await expect.poll(() => editor.plainTextValue()).toBe(text)
+   })
+ 
+   test("still converts genuine markdown on paste", async ({ editor }) => {

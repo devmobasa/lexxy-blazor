@@ -1,0 +1,30 @@
+diff --git a/src/elements/prompt.js b/src/elements/prompt.js
+--- a/src/elements/prompt.js
++++ b/src/elements/prompt.js
+@@ -35,6 +35,7 @@ export class LexicalPromptElement extends HTMLElement {
+   disconnectedCallback() {
+     this.#popoverListeners.dispose()
+     this.#globalListeners.dispose()
++    this.source?.dispose?.()
+     this.source = null
+     this.#removePopover()
+   }
+@@ -85,4 +86,6 @@ export class LexicalPromptElement extends HTMLElement {
+   #createSource() {
++    if (this.lexxyPromptSource) return this.lexxyPromptSource
++
+     const src = this.getAttribute("src")
+     if (src) {
+       if (this.hasAttribute("remote-filtering")) {
+@@ -141,9 +144,9 @@ export class LexicalPromptElement extends HTMLElement {
+       return false
+     } else {
+       const templates = Array.from(this.querySelectorAll("template[type='editor']"))
+-      const types = templates.length
++      const types = this.lexxyPromptContentTypes ?? (templates.length
+         ? templates.map(t => t.getAttribute("content-type") || this.#defaultPromptContentType)
+-        : [ this.#defaultPromptContentType ]
++        : [ this.#defaultPromptContentType ])
+       return types.some(t => el.permitsAttachmentContentType(t))
+     }
+   }

@@ -1,0 +1,28 @@
+{
+  "name": "lexxy-blazor-build",
+  "private": true,
+  "scripts": {
+    "check": "vp check vite.config.mjs eng/lexxy/build.mjs eng/browser-regression-probe-core.js eng/browser-regression-probe-io.js eng/browser-regression-probe-boundaries.js eng/browser-regression-probe-lexical.js eng/browser-regressions.cjs src/Lexxy.Blazor/wwwroot/lexxy-blazor.js src/Lexxy.Blazor/wwwroot/lexxy-blazor-commit.js",
+    "lexxy:build": "node ./eng/lexxy/build.mjs",
+    "lexxy:verify": "node ./eng/lexxy/build.mjs --verify",
+    "test:browser": "node ./eng/browser-regressions.cjs"
+  },
+  "devDependencies": {
+    "@voidzero-dev/vite-plus-core": "8.3.8001",
+    "axe-core": "4.12.1",
+    "jsdom": "27.3.0",
+    "playwright": "1.61.1",
+    "vite-plus": "1.8.0",
+    "yarn": "1.22.22"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": "12.0.1",
+      "onFail": "download"
+    }
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+  }
+}

@@ -1,0 +1,278 @@
+diff --git a/src/editor/contents.js b/src/editor/contents.js
+--- a/src/editor/contents.js
++++ b/src/editor/contents.js
+@@ -1,17 +1,17 @@
+ import {
+   $createLineBreakNode, $createParagraphNode, $createTextNode, $getNodeByKey, $getRoot, $getSelection, $hasUpdateTag,
+   $isLineBreakNode, $isNodeSelection, $isParagraphNode, $isRangeSelection, $isRootOrShadowRoot, $isTextNode, $setSelection,
+-  HISTORY_MERGE_TAG, PASTE_TAG,
++  HISTORY_MERGE_TAG, HISTORY_PUSH_TAG, PASTE_TAG,
+   SELECTION_INSERT_CLIPBOARD_NODES_COMMAND
+ } from "lexical"
+ 
+ import { $createCodeNode, $isCodeNode } from "@lexical/code"
+ import { $createHeadingNode, $createQuoteNode, $isQuoteNode } from "@lexical/rich-text"
+-import { $createListItemNode, $createListNode, $isListNode, INSERT_ORDERED_LIST_COMMAND, INSERT_UNORDERED_LIST_COMMAND } from "@lexical/list"
++import { $createListItemNode, $createListNode, $isListItemNode, $isListNode, INSERT_ORDERED_LIST_COMMAND, INSERT_UNORDERED_LIST_COMMAND } from "@lexical/list"
+ import { CustomActionTextAttachmentNode } from "../nodes/custom_action_text_attachment_node"
+ import { $createLinkNode, $toggleLink } from "@lexical/link"
+ import { parseHtml } from "../helpers/html_helper"
+-import { $forEachSelectedTextNode, $setBlocksType } from "@lexical/selection"
++import { $copyBlockFormatIndent, $forEachSelectedTextNode, $setBlocksType } from "@lexical/selection"
+ import Uploader from "./contents/uploader"
+ import { $isActionTextAttachmentNode } from "../nodes/action_text_attachment_node"
+ import { $createActionTextAttachmentUploadNode, ActionTextAttachmentUploadNode } from "../nodes/action_text_attachment_upload_node"
+@@ -72,7 +72,7 @@
+     if (!$isRangeSelection(selection)) return
+ 
+     $expandSelectionToLineBreaksAndSplitAtEdges(selection, (node) => $getNearestBlockElementAncestorOrThrow(node))
+-    $setBlocksType(selection, () => $createParagraphNode())
++    $setBlocksType(selection, () => $createParagraphNode(), $copyBlockFormatWithoutListIndent)
+   }
+ 
+   applyHeadingFormat(tag) {
+@@ -80,7 +80,7 @@
+     if (!$isRangeSelection(selection)) return
+ 
+     $expandSelectionToLineBreaksAndSplitAtEdges(selection)
+-    $setBlocksType(selection, () => $createHeadingNode(tag))
++    $setBlocksType(selection, () => $createHeadingNode(tag), $copyBlockFormatWithoutListIndent)
+   }
+ 
+   applyUnorderedListFormat() {
+@@ -104,7 +104,7 @@
+ 
+     this.#topLevelElementsInSelection(selection).filter($isQuoteNode).forEach(node => this.#unwrap(node))
+ 
+-    $setBlocksType(selection, () => $createParagraphNode())
++    $setBlocksType(selection, () => $createParagraphNode(), $copyBlockFormatWithoutListIndent)
+   }
+ 
+   toggleCodeBlock() {
+@@ -329,7 +329,7 @@
+       const uploadNode = this.$createPendingUploadNode(file)
+       this.insertAtCursor(uploadNode)
+       nodeKey = uploadNode.getKey()
+-    })
++    }, { discrete: true, tag: HISTORY_PUSH_TAG })
+ 
+     return nodeKey ? this.#pendingAttachmentHandle(nodeKey) : null
+   }
+@@ -343,7 +343,7 @@
+       const uploader = Uploader.for(this.editorElement, fileList, { pending: true })
+       uploader.$uploadFiles()
+       nodeKeys = (uploader.nodes ?? []).map(node => node.getKey())
+-    })
++    }, { discrete: true, tag: HISTORY_PUSH_TAG })
+ 
+     return nodeKeys.map(nodeKey => this.#pendingAttachmentHandle(nodeKey))
+   }
+@@ -538,7 +538,8 @@
+   #topLevelElementsInSelection(selection) {
+     const elements = new Set()
+     for (const node of selection.getNodes()) {
+-      const topLevel = node.getTopLevelElement()
++      let topLevel = node.getTopLevelElement()
++      while ($isQuoteNode(topLevel?.getParent())) topLevel = topLevel.getParent()
+       if (topLevel) elements.add(topLevel)
+     }
+     return Array.from(elements)
+@@ -693,3 +694,10 @@
+     paragraph.selectStart()
+   }
+ }
++
++// List depth is structural; turning a list into ordinary blocks must not turn
++// that depth into paragraph indentation outside our persisted-content contract.
++function $copyBlockFormatWithoutListIndent(source, target) {
++  $copyBlockFormatIndent(source, target)
++  if ($isListItemNode(source)) target.setIndent(0)
++}
+diff --git a/src/editor/selection.js b/src/editor/selection.js
+--- a/src/editor/selection.js
++++ b/src/editor/selection.js
+@@ -94,7 +94,6 @@
+     const anchorNode = selection.anchor.getNode()
+     if (!anchorNode.getParent()) return {}
+ 
+-    const topLevelElement = anchorNode.getTopLevelElementOrThrow()
+     const listType = getListType(anchorNode)
+     const headingNode = this.#getNearestHeadingNode(anchorNode)
+ 
+@@ -105,7 +104,7 @@
+       isUnderline: selection.hasFormat("underline"),
+       isHighlight: isSelectionHighlighted(selection),
+       isInLink: $getNearestNodeOfType(anchorNode, LinkNode) !== null,
+-      isInQuote: $isQuoteNode(topLevelElement),
++      isInQuote: $getNearestNodeOfType(anchorNode, QuoteNode) !== null,
+       isInHeading: headingNode !== null,
+       isInCode: this.#isInCode(selection, anchorNode),
+       headingTag: headingNode?.getTag() ?? null,
+diff --git a/src/editor/contents/node_inserter/shadow_root_node_inserter.js b/src/editor/contents/node_inserter/shadow_root_node_inserter.js
+--- a/src/editor/contents/node_inserter/shadow_root_node_inserter.js
++++ b/src/editor/contents/node_inserter/shadow_root_node_inserter.js
+@@ -1,10 +1,12 @@
+ import { $createParagraphNode } from "lexical"
+ import { $isShadowRoot } from "../../../helpers/lexical_helper"
++import { $isQuoteNode } from "@lexical/rich-text"
+ import BaseNodeInserter from "./base_node_inserter"
+ 
+ export default class ShadowRootNodeInserter extends BaseNodeInserter {
+   static handles(selection) {
+-    return $isShadowRoot(selection?.anchor?.getNode())
++    const anchor = selection?.anchor?.getNode()
++    return $isShadowRoot(anchor) && !$isQuoteNode(anchor)
+   }
+ 
+   insertNodes(nodes) {
+diff --git a/src/nodes/early_escape_list_item_node.js b/src/nodes/early_escape_list_item_node.js
+--- a/src/nodes/early_escape_list_item_node.js
++++ b/src/nodes/early_escape_list_item_node.js
+@@ -1,7 +1,8 @@
+-import { $createParagraphNode, $hasUpdateTag, $splitNode, PASTE_TAG, ParagraphNode } from "lexical"
++import { $createParagraphNode, $hasUpdateTag, $isLineBreakNode, $isTextNode, $splitNode, PASTE_TAG, ParagraphNode } from "lexical"
+ import { $isListItemNode, $isListNode, ListItemNode } from "@lexical/list"
+ import { $isQuoteNode, QuoteNode } from "@lexical/rich-text"
+ import { $getNearestNodeOfType } from "@lexical/utils"
++import { $splitQuoteAt } from "../helpers/quote_helper"
+ import { $isBlankNode, $trimTrailingBlankNodes } from "../helpers/lexical_helper"
+ 
+ export class EarlyEscapeListItemNode extends ListItemNode {
+@@ -10,11 +11,36 @@
+   }
+ 
+   insertNewAfter(selection, restoreSelection) {
+-    if (this.#shouldEscape(selection)) {
+-      return this.#escapeFromList()
++    return this.escapeFromList(selection) ?? super.insertNewAfter(selection, restoreSelection)
++  }
++
++  escapeFromList(selection) {
++    if (this.#shouldEscape(selection)) return this.#escapeFromList()
++    return null
++  }
++
++  collapseAtStart(selection) {
++    const list = this.getParentOrThrow()
++    const previous = this.getPreviousSibling()
++    const next = this.getNextSibling()
++    const isEmpty = this.getChildren().every(child =>
++      $isLineBreakNode(child) || ($isTextNode(child) && child.getTextContent() === "")
++    )
++
++    // Keep an empty-item deletion inside the existing list. A first item outside
++    // a quote still becomes a paragraph; nested items retain Lexical's outdent.
++    if (isEmpty && !$isListItemNode(list.getParent()) &&
++        ($isListItemNode(previous) || (this.#isInBlockquote && $isListItemNode(next)))) {
++      if (previous) {
++        previous.selectEnd()
++      } else {
++        next.selectStart()
++      }
++      this.remove()
++      return true
+     }
+ 
+-    return super.insertNewAfter(selection, restoreSelection)
++    return super.collapseAtStart(selection)
+   }
+ 
+   get #isInBlockquote() {
+@@ -61,7 +87,10 @@
+   }
+ 
+   #splitBlockquoteWithList() {
+-    const splitQuotes = $splitNode(this.getParent(), this.getIndexWithinParent())
++    const list = this.getParent()
++    const quote = list.getParent()
++    const [ , listAfter ] = $splitNode(list, this.getIndexWithinParent())
++    const splitQuotes = $splitQuoteAt(quote, listAfter.getIndexWithinParent())
+     this.remove()
+ 
+     const middleParagraph = $createParagraphNode()
+diff --git a/src/extensions/format_escape_extension.js b/src/extensions/format_escape_extension.js
+--- a/src/extensions/format_escape_extension.js
++++ b/src/extensions/format_escape_extension.js
+@@ -1,4 +1,4 @@
+-import { $createParagraphNode, $getSelection, $isRangeSelection, $splitNode, COMMAND_PRIORITY_HIGH, COMMAND_PRIORITY_NORMAL, INSERT_PARAGRAPH_COMMAND, KEY_ARROW_DOWN_COMMAND, ParagraphNode, defineExtension } from "lexical"
++import { $createParagraphNode, $getSelection, $isRangeSelection, COMMAND_PRIORITY_HIGH, COMMAND_PRIORITY_NORMAL, INSERT_PARAGRAPH_COMMAND, KEY_ARROW_DOWN_COMMAND, ParagraphNode, defineExtension } from "lexical"
+ import { CodeNode } from "@lexical/code"
+ import { ListItemNode } from "@lexical/list"
+ import { $isQuoteNode, QuoteNode } from "@lexical/rich-text"
+@@ -6,6 +6,7 @@
+ import { EarlyEscapeCodeNode } from "../nodes/early_escape_code_node"
+ import { EarlyEscapeListItemNode } from "../nodes/early_escape_list_item_node"
+ import { $containsRangeSelection, $isBlankNode, $isCursorOnLastLine, $trimTrailingBlankNodes } from "../helpers/lexical_helper"
++import { $splitQuoteAt } from "../helpers/quote_helper"
+ import LexxyExtension from "./lexxy_extension"
+ 
+ export class FormatEscapeExtension extends LexxyExtension {
+@@ -47,7 +48,20 @@
+ }
+ 
+ function $escapeFromBlockquote() {
+-  return $escapeBeforeBlockquoteStart() || $escapeFromBlankBlockquoteParagraph()
++  return $escapeBeforeBlockquoteStart() || $escapeFromBlankBlockquoteParagraph() || $escapeFromQuotedList()
++}
++
++function $escapeFromQuotedList() {
++  const selection = $getSelection()
++  if (!$isRangeSelection(selection) || !selection.isCollapsed()) return false
++
++  // The stock list Enter handler now handles lists under shadow roots. Run
++  // Lexxy's quoted-list escape before that handler splits only the inner list.
++  const item = $getNearestNodeOfType(selection.anchor.getNode(), EarlyEscapeListItemNode)
++  const paragraph = item?.escapeFromList(selection)
++  if (!paragraph) return false
++  paragraph.selectStart()
++  return true
+ }
+ 
+ function $escapeBeforeBlockquoteStart() {
+@@ -90,7 +104,7 @@
+ }
+ 
+ function $splitQuoteNode(node, paragraph) {
+-  const splitQuotes = $splitNode(node, paragraph.getIndexWithinParent())
++  const splitQuotes = $splitQuoteAt(node, paragraph.getIndexWithinParent())
+   splitQuotes[0].insertAfter(paragraph)
+   splitQuotes.forEach($trimTrailingBlankNodes)
+   paragraph.selectEnd()
+@@ -115,6 +129,9 @@
+ }
+ 
+ function $ensureQuoteHasParagraphChild(quoteNode) {
++  // Lexxy quotes contain blocks. Lexical 0.50 otherwise treats their children
++  // as inline content and flattens multi-paragraph paste into a single line.
++  if (!quoteNode.isShadowRoot()) quoteNode.setIsShadowRoot(true)
+   if (!quoteNode.isEmpty()) return
+ 
+   quoteNode.append($createParagraphNode())
+diff --git a/src/helpers/quote_helper.js b/src/helpers/quote_helper.js
+new file mode 100644
+--- /dev/null
++++ b/src/helpers/quote_helper.js
+@@ -0,0 +1,10 @@
++import { $copyNode } from "lexical"
++
++// Quote containers are shadow roots in Lexical 0.50. $splitNode deliberately
++// stops at that boundary, so split the quote itself at its block-child offset.
++export function $splitQuoteAt(quote, offset) {
++  const after = $copyNode(quote)
++  after.append(...quote.getChildren().slice(offset))
++  quote.insertAfter(after)
++  return [ quote, after ]
++}
+diff --git a/test/javascript/unit/editor/list_item_node_inserter.test.js b/test/javascript/unit/editor/list_item_node_inserter.test.js
+index 8c09c1b0..2f6dc72d 100644
+--- a/test/javascript/unit/editor/list_item_node_inserter.test.js
++++ b/test/javascript/unit/editor/list_item_node_inserter.test.js
+@@ -65,7 +65,7 @@ describe("ListItemNodeInserter with a relocated anchor", () => {
+     }, { discrete: true })
+ 
+     expect(editorElement.value).toMatch(
+-      /^<ul><li[^>]*>One<\/li><\/ul><p[^>]*>After<\/p><action-text-attachment[^>]*><\/action-text-attachment><p[^>]*>(<br>)?<\/p>$/
++      /^<ul><li[^>]*>One<\/li><\/ul><p[^>]*>After<\/p><action-text-attachment[^>]*><\/action-text-attachment>$/
+     )
+   })
+ })

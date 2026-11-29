@@ -1,0 +1,39 @@
+--- a/src/extensions/document_formatting_extension.js
++++ b/src/extensions/document_formatting_extension.js
+@@ -1,5 +1,5 @@
+ import { EarlyEscapeListItemNode } from "../nodes/early_escape_list_item_node"
+-import { $getSelection, $isElementNode, $isRangeSelection, $isTextNode, COMMAND_PRIORITY_NORMAL, INDENT_CONTENT_COMMAND, OUTDENT_CONTENT_COMMAND, ParagraphNode, TextNode, createCommand, defineExtension } from "lexical"
++import { $getNodeByKey, $getSelection, $isElementNode, $isRangeSelection, $isTextNode, COMMAND_PRIORITY_NORMAL, INDENT_CONTENT_COMMAND, OUTDENT_CONTENT_COMMAND, ParagraphNode, TextNode, createCommand, defineExtension } from "lexical"
+ import { HeadingNode, QuoteNode } from "@lexical/rich-text"
+ import { $isListItemNode, ListItemNode } from "@lexical/list"
+ import { $getSelectionStyleValueForProperty, $patchStyleText, getCSSFromStyleObject, getStyleObjectFromCSS } from "@lexical/selection"
+@@ -39,11 +39,28 @@
+         return mergeRegister(
+           editor.registerCommand(SET_TEXT_STYLE, setTextStyle, COMMAND_PRIORITY_NORMAL),
+           editor.registerCommand(SET_LINE_HEIGHT, setLineHeight, COMMAND_PRIORITY_NORMAL),
+-          editor.registerCommand(CHANGE_INDENT, direction => changeIndent(editor, direction), COMMAND_PRIORITY_NORMAL)
++          editor.registerCommand(CHANGE_INDENT, direction => changeIndent(editor, direction), COMMAND_PRIORITY_NORMAL),
++          ...[ ParagraphNode, HeadingNode, QuoteNode, ListItemNode, EarlyEscapeListItemNode ].map(nodeClass =>
++            editor.registerMutationListener(nodeClass, mutations => renderLineHeights(editor, mutations), { skipInitialization: false }))
+         )
+       }
+     })
+   }
++}
++
++// ElementNode styles are serialized but these block nodes do not render them.
++// Reconcile only changed blocks so import, undo, and normal-spacing reset all
++// use the committed node state without scanning the document on every edit.
++function renderLineHeights(editor, mutations) {
++  editor.getEditorState().read(() => {
++    for (const [ key, mutation ] of mutations) {
++      if (mutation === "destroyed") continue
++      const node = $getNodeByKey(key)
++      const element = editor.getElementByKey(key)
++      if (!$isElementNode(node) || !element) continue
++      element.style.lineHeight = formattingStyle("line-height", getStyleObjectFromCSS(node.getStyle())["line-height"]) || ""
++    }
++  })
+ }
+ 
+ function applyInlineStyles(node, element) {

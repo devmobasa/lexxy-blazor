@@ -1,0 +1,113 @@
+diff --git i/src/editor/attachments/alternative_text_dialog.js w/src/editor/attachments/alternative_text_dialog.js
+index 841076c..6b99736 100644
+--- i/src/editor/attachments/alternative_text_dialog.js
++++ w/src/editor/attachments/alternative_text_dialog.js
+@@ -35,7 +35,10 @@ export default class AlternativeTextDialog {
+       registerEventListener(cancel, "click", () => this.#close()),
+       registerEventListener(save, "click", () => this.#save()),
+       registerEventListener(this.#dialog, "keydown", this.#handleKeyDown),
+-      registerEventListener(document, "pointerdown", this.#closeOnClickOutside)
++      registerEventListener(document, "pointerdown", this.#closeOnClickOutside),
++      this.#editor.registerEditableListener(editable => {
++        if (!editable && this.#dialog.open) this.#close({ refocus: false })
++      })
+     )
+   }
+ 
+@@ -45,6 +48,8 @@ export default class AlternativeTextDialog {
+   }
+ 
+   open(nodeKey) {
++    if (!this.#editor.isEditable()) return
++
+     const description = this.#editor.read(() => {
+       const node = $getNodeByKey(nodeKey)
+       if ($isActionTextAttachmentNode(node)) {
+@@ -74,9 +79,16 @@ export default class AlternativeTextDialog {
+   }
+ 
+   #save() {
++    if (!this.#dialog.open || !this.#editor.isEditable()) {
++      this.#close({ refocus: false })
++      return
++    }
++
++    const nodeKey = this.#nodeKey
+     const description = this.#input.value.trim()
+     this.#editor.update(() => {
+-      const node = $getNodeByKey(this.#nodeKey)
++      if (!this.#editor.isEditable()) return
++      const node = $getNodeByKey(nodeKey)
+       if ($isActionTextAttachmentNode(node) && node.altText !== description) {
+         node.getWritable().altText = description
+       }
+@@ -102,6 +114,7 @@ export default class AlternativeTextDialog {
+ 
+   #close({ refocus = true } = {}) {
+     this.#dialog.close()
++    this.#nodeKey = null
+     if (refocus && this.#elementToRefocus?.isConnected) {
+       this.#elementToRefocus.focus()
+     }
+diff --git i/src/elements/attachment_toolbar.js w/src/elements/attachment_toolbar.js
+index feeb182..5dae0c9 100644
+--- i/src/elements/attachment_toolbar.js
++++ w/src/elements/attachment_toolbar.js
+@@ -82,8 +82,11 @@ export class AttachmentToolbar extends HTMLElement {
+   }
+ 
+   #removeSelectedNode() {
+-    if (this.#hasSelectedNode) {
+-      this.#editor.update(() => $getNodeByKey(this.#currentNodeKey)?.remove())
++    if (this.#hasSelectedNode && this.#editor.isEditable()) {
++      const nodeKey = this.#currentNodeKey
++      this.#editor.update(() => {
++        if (this.#editor.isEditable()) $getNodeByKey(nodeKey)?.remove()
++      })
+       this.#editor.focus()
+     }
+   }
+@@ -136,8 +139,14 @@ export class AttachmentToolbar extends HTMLElement {
+   }
+ 
+   #monitorSelection() {
++    const updateEditable = editable => {
++      this.inert = !editable
++      this.setAttribute("aria-disabled", String(!editable))
++    }
++    updateEditable(this.#editor.isEditable())
+     this.#listeners.track(
+-      registerLabelledDecoratorSelection(this.#editor, (target) => this.#updateForSelection(target))
++      registerLabelledDecoratorSelection(this.#editor, (target) => this.#updateForSelection(target)),
++      this.#editor.registerEditableListener(updateEditable)
+     )
+   }
+ 
+diff --git i/src/elements/editor.js w/src/elements/editor.js
+index c4d8d10..68f8b8d 100644
+--- i/src/elements/editor.js
++++ w/src/elements/editor.js
+@@ -689,9 +689,7 @@ export class LexicalEditorElement extends HTMLElement {
+       )
+       this.#registerTableComponents()
+       this.#registerCodeLanguagePicker()
+-      if (this.supportsAttachments) {
+-        this.#registerAttachmentToolbar()
+-      }
++      this.#registerAttachmentToolbar()
+       if (this.supportsMarkdown) {
+         const transformers = [ ...TRANSFORMERS, HORIZONTAL_DIVIDER ]
+         registered.push(
+@@ -725,8 +723,10 @@ export class LexicalEditorElement extends HTMLElement {
+     attachmentToolbar ??= createElement("lexxy-attachment-toolbar")
+     this.append(attachmentToolbar)
+     this.#disposables.push(attachmentToolbar)
+-    this.captionEditor = new CaptionEditor(this)
+-    this.#disposables.push(this.captionEditor)
++    if (this.supportsAttachments) {
++      this.captionEditor = new CaptionEditor(this)
++      this.#disposables.push(this.captionEditor)
++    }
+   }
+ 
+   #handleEnter() {

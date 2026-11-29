@@ -1,0 +1,16 @@
+{
+  "package": "@37signals/lexxy",
+  "version": "1.0.0",
+  "commit": "ea8ab639e1a5032296089d08e2fe9fb2971c17ea",
+  "lexicalVersion": "0.50.0",
+  "assets": {
+    "lexxy.js": {
+      "sha256": "b8110c325d07ee72d34821de1e576b284857413c6ad5650ea00a993b16775877",
+      "bytes": 916563
+    },
+    "lexxy.css": {
+      "sha256": "3b4de788ac8bf83136db3aaaa1ae04530e45d81410e5ed51086ada6ad90d9c86",
+      "bytes": 47605
+    }
+  }
+}

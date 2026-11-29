@@ -1,0 +1,16 @@
+bin/
+obj/
+artifacts/
+.vs/
+.idea/
+TestResults/
+playwright-report/
+/sample-host.log
+/sample-host.pid
+.playwright-cli/
+node_modules/
+.upstream/
+*.user
+*.suo
+
+AGENTS.md

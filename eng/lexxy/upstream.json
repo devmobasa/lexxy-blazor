@@ -1,0 +1,24 @@
+{
+  "package": "@37signals/lexxy",
+  "version": "1.0.0",
+  "commit": "ea8ab639e1a5032296089d08e2fe9fb2971c17ea",
+  "repository": "https://github.com/basecamp/lexxy.git",
+  "patches": [
+    "patches/0002-own-deferred-preview-lifecycle.patch",
+    "patches/0003-suppress-preview-presentation-changes.patch",
+    "patches/0004-host-owned-prompt-source.patch",
+    "patches/0005-lexical-0.50-dependencies.patch",
+    "patches/0006-preserve-list-editing.patch",
+    "patches/0007-lexical-browser-contracts.patch",
+    "patches/0008-preserve-history-node-identity.patch",
+    "patches/0009-document-formatting.patch",
+    "patches/0010-render-block-line-height.patch",
+    "patches/0011-v1-browser-contracts.patch",
+    "patches/0012-guard-decorator-editing.patch"
+  ],
+  "outputs": [
+    "src/Lexxy.Blazor/wwwroot/vendor/lexxy/lexxy.js",
+    "src/Lexxy.Blazor/wwwroot/vendor/lexxy/lexxy.css"
+  ],
+  "lexicalVersion": "0.50.0"
+}

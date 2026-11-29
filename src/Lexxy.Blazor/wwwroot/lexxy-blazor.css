@@ -1,0 +1,72 @@
+:where(lexxy-editor):focus-within {
+  outline: var(--lexxy-focus-ring-size) solid var(--lexxy-focus-ring-color);
+  outline-offset: 2px;
+}
+
+/* Keep the control's purpose visible independently of its selected value. */
+:where(lexxy-editor) lexxy-toolbar:has(.lexxy-blazor-format-field) {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+:where(lexxy-editor) .lexxy-blazor-format-field {
+  aspect-ratio: auto;
+  block-size: auto;
+  min-block-size: var(--lexxy-toolbar-button-size);
+  min-inline-size: 7rem;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: .125rem;
+  padding: .25rem .375rem;
+}
+
+:where(lexxy-editor) .lexxy-blazor-format-label {
+  font-size: .6875rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+:where(lexxy-editor) select.lexxy-blazor-format-control {
+  inline-size: auto;
+  min-inline-size: 100%;
+  padding: .125rem 1.5rem .125rem .125rem;
+  border: 0;
+  border-radius: var(--lexxy-radius);
+  font: inherit;
+  line-height: 1.3;
+  color: inherit;
+  background-color: var(--lexxy-color-canvas, white);
+  appearance: auto;
+}
+
+:where(lexxy-editor) select.lexxy-blazor-format-control:focus-visible {
+  outline: var(--lexxy-focus-ring-size) solid var(--lexxy-focus-ring-color);
+  outline-offset: 2px;
+}
+
+:where(lexxy-editor) button.lexxy-blazor-format-control {
+  min-inline-size: 2rem;
+  font-weight: 600;
+}
+
+:where(lexxy-editor.lexxy-editor--readonly) {
+  background-color: var(--lexxy-color-ink-lightest);
+}
+
+:where(lexxy-editor.lexxy-editor--readonly) .lexxy-editor__content {
+  cursor: text;
+}
+
+:where(lexxy-editor.lexxy-editor--disabled) {
+  background-color: var(--lexxy-color-ink-lightest);
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+:where(lexxy-editor.lexxy-editor--disabled) .lexxy-editor__content {
+  cursor: not-allowed;
+}

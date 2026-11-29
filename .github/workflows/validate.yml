@@ -1,0 +1,151 @@
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tooling:
+    name: Vite+ tooling
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm install --global npm@12.0.1
+      - run: npm ci
+      - run: npm run check
+
+  assets:
+    name: Verify bundled Lexxy assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm install --global npm@12.0.1
+      - run: npm ci
+      - name: Fetch pinned Lexxy source
+        run: |
+          repository="$(jq -r .repository eng/lexxy/upstream.json)"
+          commit="$(jq -r .commit eng/lexxy/upstream.json)"
+          git init .upstream/lexxy
+          git -C .upstream/lexxy fetch --depth=1 "$repository" "$commit"
+          test "$(git -C .upstream/lexxy rev-parse FETCH_HEAD)" = "$commit"
+      - name: Verify reproducibility and legal notices
+        run: npm run lexxy:verify
+
+  dotnet:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+      - run: dotnet restore Lexxy.Blazor.slnx
+      - name: Audit NuGet vulnerabilities
+        run: |
+          dotnet package list --project Lexxy.Blazor.slnx --vulnerable --include-transitive --no-restore --format json --output-version 1 | tee /tmp/nuget-vulnerable.json
+          jq -e 'all(.projects[]; all(.frameworks[]?; ((.topLevelPackages // []) + (.transitivePackages // []) | length == 0)))' /tmp/nuget-vulnerable.json
+      - name: Audit deprecated NuGet packages
+        run: |
+          dotnet package list --project Lexxy.Blazor.slnx --deprecated --include-transitive --no-restore --format json --output-version 1 | tee /tmp/nuget-deprecated.json
+          jq -e 'all(.projects[]; all(.frameworks[]?; ((.topLevelPackages // []) + (.transitivePackages // []) | length == 0)))' /tmp/nuget-deprecated.json
+      - run: dotnet build Lexxy.Blazor.slnx --no-restore --no-incremental
+      - run: dotnet test Lexxy.Blazor.slnx --no-restore --no-build --nologo
+      - run: dotnet format Lexxy.Blazor.slnx --no-restore --verify-no-changes --verbosity minimal
+
+  browser:
+    name: Browser (${{ matrix.host }}, ${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+        host: [Server, WebAssembly, Auto]
+        include:
+          - host: Server
+            project: samples/Lexxy.Blazor.Samples.Server/Lexxy.Blazor.Samples.Server.csproj
+          - host: WebAssembly
+            project: samples/Lexxy.Blazor.Samples.WebAssembly/Lexxy.Blazor.Samples.WebAssembly/Lexxy.Blazor.Samples.WebAssembly.csproj
+          - host: Auto
+            project: samples/Lexxy.Blazor.Samples.Auto/Lexxy.Blazor.Samples.Auto.csproj
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: dotnet restore "${{ matrix.project }}"
+      - run: dotnet build "${{ matrix.project }}" --no-restore --no-incremental
+      - run: npm install --global npm@12.0.1
+      - run: npm ci
+      - run: npx playwright install --with-deps "${{ matrix.engine }}"
+      - name: Start sample host
+        run: |
+          LEXXY_STRICT_CSP=1 dotnet run --project "${{ matrix.project }}" --no-build --urls http://127.0.0.1:5280 > sample-host.log 2>&1 &
+          echo $! > sample-host.pid
+          for attempt in {1..60}; do
+            if curl --fail --silent http://127.0.0.1:5280/ > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat sample-host.log
+          exit 1
+      - run: npm run test:browser
+        env:
+          LEXXY_BROWSER_TEST_URL: http://127.0.0.1:5280/
+          LEXXY_BROWSER_ENGINE: ${{ matrix.engine }}
+      - name: Upload host log on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sample-host-${{ matrix.host }}-${{ matrix.engine }}
+          path: sample-host.log
+      - name: Stop sample host
+        if: always()
+        run: test ! -f sample-host.pid || kill "$(cat sample-host.pid)" || true
+
+  package:
+    name: Pack and smoke-test
+    needs: [assets, tooling, dotnet, browser]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+      - run: dotnet restore Lexxy.Blazor.slnx
+      - name: Pack preview packages
+        run: |
+          dotnet pack src/Lexxy.Blazor/Lexxy.Blazor.csproj --configuration Release --no-restore --output artifacts/packages
+          dotnet pack src/Lexxy.Blazor.AspNetCore/Lexxy.Blazor.AspNetCore.csproj --configuration Release --no-restore --output artifacts/packages
+      - name: Smoke-test packed consumer
+        run: |
+          dotnet new blazor --output /tmp/lexxy-consumer --no-https --interactivity Server
+          packageVersion="$(dotnet msbuild src/Lexxy.Blazor.AspNetCore/Lexxy.Blazor.AspNetCore.csproj -getProperty:PackageVersion -nologo)"
+          dotnet add /tmp/lexxy-consumer/lexxy-consumer.csproj package Lexxy.Blazor.AspNetCore --version "$packageVersion" --no-restore
+          dotnet restore /tmp/lexxy-consumer/lexxy-consumer.csproj --packages /tmp/lexxy-consumer-packages --source "$GITHUB_WORKSPACE/artifacts/packages" --source https://api.nuget.org/v3/index.json
+          dotnet build /tmp/lexxy-consumer/lexxy-consumer.csproj --no-restore
+          grep -q '_content/Lexxy.Blazor/lexxy-blazor.js' /tmp/lexxy-consumer/obj/Debug/net11.0/staticwebassets.build.endpoints.json
+      - name: Upload preview packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nuget-packages
+          path: |
+            artifacts/packages/*.nupkg
+            artifacts/packages/*.snupkg
+          if-no-files-found: error

@@ -1,0 +1,196 @@
+diff --git a/src/extensions/attachments_extension.js b/src/extensions/attachments_extension.js
+index ddf954b3..cab37f1b 100644
+--- a/src/extensions/attachments_extension.js
++++ b/src/extensions/attachments_extension.js
+@@ -13,7 +13,8 @@ import { $isAtNodeEdge, $singleSelectedNode } from "../helpers/lexical_helper"
+ import LexxyExtension from "./lexxy_extension"
+ 
+ const ATTACHMENT_ATTRIBUTES = [ "alt", "caption", "content", "content-type", "data-direct-upload-id",
+-  "data-sgid", "filename", "filesize", "height", "presentation", "previewable", "sgid", "url", "width" ]
++  "data-sgid", "filename", "filesize", "height", "pending-preview", "presentation", "preview-status-url",
++  "previewable", "sgid", "url", "width" ]
+ 
+ const UPLOADS_BUSY_MESSAGE = "Please wait for all files to upload"
+ 
+diff --git a/src/nodes/action_text_attachment_node.js b/src/nodes/action_text_attachment_node.js
+index 50a8ca2a..a6a1b790 100644
+--- a/src/nodes/action_text_attachment_node.js
++++ b/src/nodes/action_text_attachment_node.js
+@@ -1,5 +1,5 @@
+ import Lexxy from "../config/lexxy"
+-import { $getEditor, $getNearestRootOrShadowRoot, DecoratorNode } from "lexical"
++import { $getEditor, $getNearestRootOrShadowRoot, $getNodeByKey, DecoratorNode } from "lexical"
+ import { createAttachmentFigure, createElement, isPreviewableImage } from "../helpers/html_helper"
+ import { bytesToHumanSize, extractFileName } from "../helpers/storage_helper"
+ import { parseBoolean } from "../helpers/string_helper"
+@@ -32,6 +32,8 @@ export class ActionTextAttachmentNode extends DecoratorNode {
+               sgid: attachment.getAttribute("sgid"),
+               src: attachment.getAttribute("url"),
+               previewable: attachment.getAttribute("previewable"),
++              previewStatusUrl: attachment.getAttribute("preview-status-url"),
++              pendingPreview: parseBoolean(attachment.getAttribute("pending-preview")),
+               altText: attachment.getAttribute("alt"),
+               caption: attachment.getAttribute("caption"),
+               contentType: attachment.getAttribute("content-type"),
+@@ -169,6 +171,8 @@ export class ActionTextAttachmentNode extends DecoratorNode {
+       filesize: this.fileSize,
+       width: this.width,
+       height: this.height,
++      "pending-preview": this.pendingPreview || null,
++      "preview-status-url": this.previewStatusUrl,
+       presentation: "gallery"
+     })
+ 
+@@ -312,8 +316,6 @@ export class ActionTextAttachmentNode extends DecoratorNode {
+   }
+ 
+   // While the file-icon is shown, watch for the preview to become ready.
+-  // With a status URL, poll it (2xx = processing, anything else = ready).
+-  // Without one, preload the preview URL once and swap on load.
+   #pollForPreview(figure) {
+     if (this.previewStatusUrl) {
+       this.#waitForPreviewByPollingStatus(figure)
+@@ -324,39 +326,93 @@ export class ActionTextAttachmentNode extends DecoratorNode {
+ 
+   #waitForPreviewByPollingStatus(figure) {
+     let attempt = 0
++    let timer = null
++    const controller = new AbortController()
++    const nodeKey = this.getKey()
++    const editor = this.editor
++    const editorElement = editor.getRootElement()?.closest("lexxy-editor")
++    let unregister = () => {}
++
++    const isCurrent = () => editor.getEditorState().read(() => {
++      const current = $getNodeByKey(nodeKey)
++      return current?.isAttached() && current.pendingPreview
++    })
+ 
+-    const tryStatus = async () => {
+-      if (!this.editor.read(() => this.isAttached())) return
++    const cleanup = () => {
++      clearTimeout(timer)
++      timer = null
++      controller.abort()
++      unregister()
++      editorElement?.removeEventListener("lexxy:dispose-previews", cleanup)
++    }
+ 
+-      try {
+-        // redirect: "manual" prevents fetch from transparently following a
+-        // 3xx response — without it, a status endpoint that redirected to,
+-        // say, the preview URL would resolve to a 200 and look like
+-        // "still processing." The contract is "any non-2xx means done."
+-        const response = await fetch(this.previewStatusUrl, { credentials: "include", redirect: "manual" })
++    const finishAsFile = () => {
++      if (isCurrent()) this.patchAndRewriteHistory({ pendingPreview: false, previewStatusUrl: null })
++      cleanup()
++    }
+ 
+-        if (!this.editor.read(() => this.isAttached())) return
++    unregister = editor.registerUpdateListener(() => {
++      if (!isCurrent()) cleanup()
++    })
++    editorElement?.addEventListener("lexxy:dispose-previews", cleanup, { once: true })
+ 
+-        if (response.ok) {
+-          retry()
++    const tryStatus = async () => {
++      if (!isCurrent()) return cleanup()
++
++      try {
++        const statusUrl = new URL(this.previewStatusUrl, window.location.href)
++        if (statusUrl.origin !== window.location.origin || !["http:", "https:"].includes(statusUrl.protocol)) return finishAsFile()
++        const response = await fetch(statusUrl.href, {
++          credentials: "same-origin",
++          redirect: "error",
++          signal: controller.signal
++        })
++
++        if (!isCurrent()) return cleanup()
++
++        if (response.status === 202) {
++          retry(response.headers.get("Retry-After"))
++        } else if (response.ok) {
++          const result = await response.json()
++          if (!isCurrent()) return cleanup()
++          if (result?.state !== "ready" || typeof result.previewUrl !== "string") return finishAsFile()
++          const previewUrl = new URL(result.previewUrl, window.location.href)
++          if (previewUrl.origin !== window.location.origin || !["http:", "https:"].includes(previewUrl.protocol)) return finishAsFile()
++          this.patchAndRewriteHistory({
++            src: previewUrl.href,
++            pendingPreview: false,
++            previewStatusUrl: null,
++            width: result.width || this.width,
++            height: result.height || this.height
++          })
++          this.#swapToPreviewDOM(figure, previewUrl.href)
++          cleanup()
++        } else if (
++          response.status >= 400 &&
++          response.status < 500 &&
++          ![408, 429].includes(response.status)
++        ) {
++          finishAsFile()
+         } else {
+-          this.#swapToPreviewDOM(figure, this.src)
++          retry()
+         }
+-      } catch {
++      } catch (error) {
++        if (error?.name === "AbortError") return
+         retry()
+       }
+     }
+ 
+-    const retry = () => {
++    const retry = (retryAfter) => {
+       attempt++
+-      if (attempt < MAX_PREVIEW_POLL_ATTEMPTS && this.editor.read(() => this.isAttached())) {
+-        const delay = Math.min(2000 * Math.pow(1.5, attempt), MAX_PREVIEW_POLL_DELAY_MS)
+-        setTimeout(tryStatus, delay)
+-      }
++      if (attempt >= MAX_PREVIEW_POLL_ATTEMPTS || !isCurrent()) return finishAsFile()
++      const serverDelay = Number.parseInt(retryAfter, 10) * 1000
++      const delay = Number.isFinite(serverDelay) && serverDelay >= 0
++        ? Math.min(serverDelay, MAX_PREVIEW_POLL_DELAY_MS)
++        : Math.min(2000 * Math.pow(1.5, attempt), MAX_PREVIEW_POLL_DELAY_MS)
++      timer = setTimeout(tryStatus, delay)
+     }
+ 
+-    // Give the server time to start processing before the first attempt
+-    setTimeout(tryStatus, INITIAL_PREVIEW_POLL_DELAY_MS)
++    timer = setTimeout(tryStatus, INITIAL_PREVIEW_POLL_DELAY_MS)
+   }
+ 
+   #waitForPreviewByPreloadingImage(figure) {
+diff --git a/src/nodes/action_text_attachment_upload_node.js b/src/nodes/action_text_attachment_upload_node.js
+index 08e734a1..02547347 100644
+--- a/src/nodes/action_text_attachment_upload_node.js
++++ b/src/nodes/action_text_attachment_upload_node.js
+@@ -262,7 +262,7 @@ class AttachmentNodeConversion {
+       ...this.#propertiesFromBlob,
+       src: this.#src,
+       previewSrc: this.previewSrc,
+-      pendingPreview: this.blob.previewable && !this.uploadNode.isPreviewableImage
++      pendingPreview: Boolean(this.blob.pending_preview)
+     })
+   }
+ 
+@@ -274,12 +274,14 @@ class AttachmentNodeConversion {
+       fileName: blob.filename,
+       fileSize: blob.byte_size,
+       previewable: blob.previewable,
+-      previewStatusUrl: blob.preview_status_url
++      previewStatusUrl: blob.preview_status_url,
++      width: blob.preview_width,
++      height: blob.preview_height
+     }
+   }
+ 
+   get #src() {
+-    return this.blob.previewable ? this.blob.url : this.#blobSrc
++    return this.blob.preview_url || (this.blob.previewable ? this.blob.url : this.#blobSrc)
+   }
+ 
+   get #blobSrc() {

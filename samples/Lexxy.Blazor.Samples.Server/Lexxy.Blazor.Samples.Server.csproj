@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Lexxy.Blazor\Lexxy.Blazor.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\Shared\Home.razor" Link="Components\Pages\Home.razor" />
+  </ItemGroup>
+
+</Project>

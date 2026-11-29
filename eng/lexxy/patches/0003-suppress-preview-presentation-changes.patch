@@ -1,0 +1,169 @@
+diff --git a/src/elements/editor.js b/src/elements/editor.js
+index 6b2ed449..02b8754a 100644
+--- a/src/elements/editor.js
++++ b/src/elements/editor.js
+@@ -40,7 +40,7 @@ import { CodeHighlightingExtension } from "../extensions/code_highlighting_exten
+ import { HighlightExtension } from "../extensions/highlight_extension"
+ import { TrixContentExtension } from "../extensions/trix_content_extension"
+ import { TablesExtension } from "../extensions/tables_extension"
+-import { RewritableHistoryExtension } from "../extensions/rewritable_history_extension.js"
++import { BACKGROUND_REWRITE_TAG, RewritableHistoryExtension } from "../extensions/rewritable_history_extension.js"
+ import { AttachmentsExtension } from "../extensions/attachments_extension.js"
+ import { FormatEscapeExtension } from "../extensions/format_escape_extension.js"
+ import { LinkOpenerExtension } from "../extensions/link_opener_extension.js"
+@@ -585,8 +585,8 @@ export class LexicalEditorElement extends HTMLElement {
+     this.internals.setFormValue(html)
+     this.#previousInternalFormValue = html
+ 
+-    if (changed && !suppressEvent) {
+-      dispatch(this, "lexxy:change")
++    if (changed) {
++      dispatch(this, suppressEvent ? "lexxy:background-change" : "lexxy:change")
+     }
+   }
+ 
+@@ -617,9 +617,9 @@ export class LexicalEditorElement extends HTMLElement {
+   }
+ 
+   #synchronizeWithChanges() {
+-    this.#listeners.track(this.editor.registerUpdateListener(({ editorState }) => {
++    this.#listeners.track(this.editor.registerUpdateListener(({ editorState, tags }) => {
+       this.#clearCachedValues()
+-      this.#setInternalFormValue(this.value)
++      this.#setInternalFormValue(this.value, { suppressEvent: tags.has(BACKGROUND_REWRITE_TAG) })
+       this.#toggleEmptyStatus()
+       this.#requestValidityRefresh()
+       this.#dispatchAttributesChange()
+diff --git a/src/extensions/rewritable_history_extension.js b/src/extensions/rewritable_history_extension.js
+index 2aa9f9a4..aea7ea43 100644
+--- a/src/extensions/rewritable_history_extension.js
++++ b/src/extensions/rewritable_history_extension.js
+@@ -8,6 +8,7 @@ import { isEditorFocused } from "../helpers/lexical_helper"
+ //   - patch: plain object, shallow-merged into the existing node's properties
+ //   - replace: a LexicalNode instance that replaces the node
+ export const REWRITE_HISTORY_COMMAND = createCommand("REWRITE_HISTORY_COMMAND")
++export const BACKGROUND_REWRITE_TAG = "lexxy-background-rewrite"
+ 
+ export class RewritableHistoryExtension extends LexxyExtension {
+   #historyState = null
+@@ -55,7 +56,7 @@ export class RewritableHistoryExtension extends LexxyExtension {
+         if (patch) Object.assign(node.getWritable(), patch)
+         if (replace) node.replace(replace)
+       }
+-    }, { discrete: true, tag: this.#getBackgroundUpdateTags() })
++    }, { discrete: true, tag: this.#getBackgroundUpdateTags(rewrites) })
+   }
+ 
+   #applyRewritesToHistory(rewrites) {
+@@ -83,8 +84,11 @@ export class RewritableHistoryExtension extends LexxyExtension {
+     return nodeKeys.some(key => entry.editorState._nodeMap.has(key))
+   }
+ 
+-  #getBackgroundUpdateTags() {
++  #getBackgroundUpdateTags(rewrites) {
+     const tags = [ HISTORY_MERGE_TAG, SKIP_SCROLL_INTO_VIEW_TAG ]
++    if (Object.values(rewrites).every(({ suppressChange }) => suppressChange)) {
++      tags.push(BACKGROUND_REWRITE_TAG)
++    }
+     if (!isEditorFocused(this.editorElement.editor)) { tags.push(SKIP_DOM_SELECTION_TAG) }
+     return tags
+   }
+diff --git a/src/nodes/action_text_attachment_node.js b/src/nodes/action_text_attachment_node.js
+index a6a1b790..5d3235f3 100644
+--- a/src/nodes/action_text_attachment_node.js
++++ b/src/nodes/action_text_attachment_node.js
+@@ -9,6 +9,18 @@ const INITIAL_PREVIEW_POLL_DELAY_MS = 3000
+ const MAX_PREVIEW_POLL_DELAY_MS = 120000
+ const MAX_PREVIEW_POLL_ATTEMPTS = 20
+ 
++function sameOriginHttpUrl(value) {
++  try {
++    const url = new URL(value, window.location.href)
++    return url.origin === window.location.origin &&
++      !url.username &&
++      !url.password &&
++      ["http:", "https:"].includes(url.protocol) ? url : null
++  } catch {
++    return null
++  }
++}
++
+ 
+ export class ActionTextAttachmentNode extends DecoratorNode {
+   static getType() {
+@@ -249,9 +261,9 @@ export class ActionTextAttachmentNode extends DecoratorNode {
+     return figure
+   }
+ 
+-  patchAndRewriteHistory(patch) {
++  patchAndRewriteHistory(patch, { suppressChange = false } = {}) {
+     this.editor.dispatchCommand(REWRITE_HISTORY_COMMAND, {
+-      [this.getKey()]: { patch }
++      [this.getKey()]: { patch, suppressChange }
+     })
+   }
+ 
+@@ -347,7 +359,10 @@ export class ActionTextAttachmentNode extends DecoratorNode {
+     }
+ 
+     const finishAsFile = () => {
+-      if (isCurrent()) this.patchAndRewriteHistory({ pendingPreview: false, previewStatusUrl: null })
++      if (isCurrent()) this.patchAndRewriteHistory(
++        { pendingPreview: false, previewStatusUrl: null },
++        { suppressChange: true }
++      )
+       cleanup()
+     }
+ 
+@@ -358,10 +373,10 @@ export class ActionTextAttachmentNode extends DecoratorNode {
+ 
+     const tryStatus = async () => {
+       if (!isCurrent()) return cleanup()
++      const statusUrl = sameOriginHttpUrl(this.previewStatusUrl)
++      if (!statusUrl) return finishAsFile()
+ 
+       try {
+-        const statusUrl = new URL(this.previewStatusUrl, window.location.href)
+-        if (statusUrl.origin !== window.location.origin || !["http:", "https:"].includes(statusUrl.protocol)) return finishAsFile()
+         const response = await fetch(statusUrl.href, {
+           credentials: "same-origin",
+           redirect: "error",
+@@ -376,16 +391,16 @@ export class ActionTextAttachmentNode extends DecoratorNode {
+           const result = await response.json()
+           if (!isCurrent()) return cleanup()
+           if (result?.state !== "ready" || typeof result.previewUrl !== "string") return finishAsFile()
+-          const previewUrl = new URL(result.previewUrl, window.location.href)
+-          if (previewUrl.origin !== window.location.origin || !["http:", "https:"].includes(previewUrl.protocol)) return finishAsFile()
++          const previewUrl = sameOriginHttpUrl(result.previewUrl)
++          if (!previewUrl) return finishAsFile()
+           this.patchAndRewriteHistory({
+             src: previewUrl.href,
+             pendingPreview: false,
+             previewStatusUrl: null,
+             width: result.width || this.width,
+             height: result.height || this.height
+-          })
+-          this.#swapToPreviewDOM(figure, previewUrl.href)
++          }, { suppressChange: true })
++          this.#swapToPreviewDOM(figure, previewUrl.href, { suppressChange: true })
+           cleanup()
+         } else if (
+           response.status >= 400 &&
+@@ -431,7 +446,7 @@ export class ActionTextAttachmentNode extends DecoratorNode {
+     img.src = this.src
+   }
+ 
+-  #swapToPreviewDOM(figure, previewSrc) {
++  #swapToPreviewDOM(figure, previewSrc, { suppressChange = false } = {}) {
+     const altText = this.editor.read(() => this.getLatest().altText)
+     this.#swapFigureContent(figure, "attachment--file", "attachment--preview", () => {
+       const img = createElement("img", { src: previewSrc, draggable: false, alt: altText })
+@@ -442,7 +457,7 @@ export class ActionTextAttachmentNode extends DecoratorNode {
+       figure.appendChild(this.#createEditableCaption())
+     })
+ 
+-    this.patchAndRewriteHistory({ pendingPreview: false })
++    this.patchAndRewriteHistory({ pendingPreview: false }, { suppressChange })
+   }
+ 
+   #swapFigureContent(figure, fromClass, toClass, renderContent) {
